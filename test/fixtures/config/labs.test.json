@@ -1,0 +1,69 @@
+{
+  "labs": [
+    {
+      "id": "campus",
+      "displayName": "Self-contained campus fixture",
+      "root": "../../..",
+      "topologyPath": "test/fixtures/campus-network.topo",
+      "enspExecutable": "C:\\Program Files\\Huawei\\eNSP\\eNSP_Client.exe",
+      "automation": {
+        "openScript": "scripts\\click-start-all.ps1",
+        "startAllScript": "scripts\\click-start-all.ps1",
+        "startMethod": "wm_command"
+      },
+      "limits": {
+        "maxTopologyBytes": 8388608
+      },
+      "capabilities": {
+        "offline": true,
+        "liveRead": false,
+        "processObservation": true,
+        "lifecycle": false,
+        "configuration": false
+      }
+    },
+    {
+      "id": "campus-lifecycle-test",
+      "displayName": "Self-contained lifecycle fixture",
+      "root": "../../..",
+      "topologyPath": "test/fixtures/campus-network.topo",
+      "enspExecutable": "C:\\Program Files\\Huawei\\eNSP\\eNSP_Client.exe",
+      "automation": {
+        "openScript": "scripts\\click-start-all.ps1",
+        "startAllScript": "scripts\\click-start-all.ps1",
+        "startMethod": "button",
+        "startButton": {
+          "expectedWindowWidth": 1152,
+          "expectedWindowHeight": 733,
+          "offsetX": 661,
+          "offsetY": 56
+        }
+      },
+      "limits": {
+        "maxTopologyBytes": 8388608
+      },
+      "capabilities": {
+        "offline": true,
+        "liveRead": true,
+        "processObservation": true,
+        "lifecycle": true,
+        "configuration": true
+      }
+    }
+  ],
+  "logging": {
+    "directory": "var\\logs"
+  },
+  "snapshots": {
+    "directory": "var\\snapshots"
+  },
+  "transactions": {
+    "directory": "var\\transactions"
+  },
+  "helper": {
+    "pipeName": "ensp-local-mcp-test-fixture",
+    "tcpPort": 65531,
+    "tokenPath": "var\\helper-token.txt",
+    "operationTimeoutMs": 120000
+  }
+}

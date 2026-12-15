@@ -1,0 +1,59 @@
+{
+  "name": "ensp-local-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Windows MCP server for safe, schema-controlled workflows in Huawei eNSP labs",
+  "license": "MIT",
+  "keywords": [
+    "ensp",
+    "huawei",
+    "model-context-protocol",
+    "mcp",
+    "network-automation",
+    "topology"
+  ],
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/src/index.js",
+    "smoke": "npm run build && node scripts/smoke-client.mjs",
+    "live-check": "npm run build && node scripts/live-check.mjs",
+    "lifecycle-check": "npm run build && node scripts/lifecycle-check.mjs",
+    "start-check": "npm run build && node scripts/start-check.mjs",
+    "configuration-check": "npm run build && node scripts/configuration-check.mjs",
+    "access-configuration-check": "npm run build && node scripts/access-configuration-check.mjs",
+    "trunk-configuration-check": "npm run build && node scripts/trunk-configuration-check.mjs",
+    "vlanif-configuration-check": "npm run build && node scripts/vlanif-configuration-check.mjs",
+    "static-route-configuration-check": "npm run build && node scripts/static-route-configuration-check.mjs",
+    "ospf-and-ping-check": "npm run build && node scripts/ospf-and-ping-check.mjs",
+    "diagnostics-check": "npm run build && node scripts/diagnostics-check.mjs",
+    "wlan-diagnostics-check": "npm run build && node scripts/wlan-diagnostics-check.mjs",
+    "wlan-configuration-check": "npm run build && node scripts/wlan-configuration-check.mjs",
+    "wlan-ap-configuration-check": "npm run build && node scripts/wlan-ap-configuration-check.mjs",
+    "stp-priority-configuration-check": "npm run build && node scripts/stp-priority-configuration-check.mjs",
+    "dhcp-pool-configuration-check": "npm run build && node scripts/dhcp-pool-configuration-check.mjs",
+    "router-configuration-check": "npm run build && node scripts/router-configuration-check.mjs",
+    "nat-configuration-check": "npm run build && node scripts/nat-configuration-check.mjs",
+    "endpoint-ping-check": "npm run build && node scripts/endpoint-ping-check.mjs",
+    "vrrp-and-ospf-auth-check": "npm run build && node scripts/vrrp-and-ospf-auth-check.mjs",
+    "helper:start": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/start-elevated-helper.ps1",
+    "helper:ping": "node scripts/helper-ping.mjs",
+    "helper:start-lab": "node scripts/helper-start-lab.mjs",
+    "helper:operation": "node scripts/helper-operation.mjs",
+    "helper:stop": "node scripts/stop-elevated-helper.mjs",
+    "test": "npm run build && node --test dist/test/app.test.js dist/test/config.test.js dist/test/configuration-journal.test.js dist/test/configuration.test.js dist/test/configuration-snapshot.test.js dist/test/console.test.js dist/test/endpoint.test.js dist/test/helper-client.test.js dist/test/helper-protocol.test.js dist/test/runtime-environment.test.js dist/test/topology.test.js dist/test/mcp.integration.test.js",
+    "verify": "npm run build && node --test dist/test/app.test.js dist/test/config.test.js dist/test/configuration-journal.test.js dist/test/configuration.test.js dist/test/configuration-snapshot.test.js dist/test/console.test.js dist/test/endpoint.test.js dist/test/helper-client.test.js dist/test/helper-protocol.test.js dist/test/runtime-environment.test.js dist/test/topology.test.js dist/test/mcp.integration.test.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@xmldom/xmldom": "0.9.12",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.15",
+    "typescript": "5.9.3"
+  }
+}

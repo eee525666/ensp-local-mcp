@@ -1,0 +1,5 @@
+[mcp_servers.ensp_local]
+# Replace <NODE_EXECUTABLE> and <REPO_ROOT> with absolute paths on this machine.
+command = "<NODE_EXECUTABLE>"
+args = ["<REPO_ROOT>\\dist\\src\\index.js"]
+env = { ENSP_MCP_CONFIG = "<REPO_ROOT>\\config\\labs.json" }

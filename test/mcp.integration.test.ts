@@ -1,0 +1,316 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { resolve } from "node:path";
+import { describe, test } from "node:test";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { createMcpServerEnvironment } from "../src/runtime-environment.js";
+
+const serviceRoot = resolve(process.cwd());
+
+describe("stdio MCP protocol", () => {
+  test("discovers and invokes the offline tools over a real stdio session", async () => {
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [resolve(serviceRoot, "dist/src/index.js")],
+      cwd: serviceRoot,
+      env: createMcpServerEnvironment({
+        ENSP_MCP_CONFIG: resolve(serviceRoot, "test/fixtures/config/labs.test.json"),
+      }),
+      stderr: "pipe",
+    });
+    const client = new Client(
+      { name: "ensp-mcp-integration-test", version: "1.0.0" },
+      { capabilities: {} },
+    );
+
+    try {
+      await client.connect(transport);
+      const tools = await client.listTools();
+      assert.deepEqual(
+        tools.tools.map((tool) => tool.name).sort(),
+        [
+          "apply_change",
+          "configure_endpoint_ipv4",
+          "connect_sta_wlan",
+          "get_device",
+          "get_operation",
+          "get_runtime",
+          "get_server_info",
+          "get_topology",
+          "inspect_device",
+          "inspect_endpoint",
+          "list_labs",
+          "open_lab",
+          "ping_device",
+          "ping_endpoint",
+          "plan_change",
+          "save_device_config",
+          "start_lab",
+          "verify_console_mapping",
+        ],
+      );
+      const serverInfo = await client.callTool({
+        name: "get_server_info",
+        arguments: {},
+      });
+      assert.equal(serverInfo.isError, undefined);
+      assert.equal(
+        (serverInfo.structuredContent as { version: string }).version,
+        "0.1.0",
+      );
+      assert.equal(
+        (serverInfo.structuredContent as { tools: string[] }).tools.length,
+        18,
+      );
+      assert.equal(
+        (
+          serverInfo.structuredContent as {
+            helperProtocolVersion: number;
+          }
+        ).helperProtocolVersion,
+        1,
+      );
+      assert.deepEqual(
+        (
+          serverInfo.structuredContent as {
+            endpointKinds: string[];
+          }
+        ).endpointKinds,
+        ["PC", "Server", "Client", "STA"],
+      );
+
+      const labs = await client.callTool({ name: "list_labs", arguments: {} });
+      assert.equal(labs.isError, undefined);
+      const listedLab = (
+        labs.structuredContent as {
+          labs: Array<{
+            id: string;
+            topologyPath: string;
+            topologyPathExists: boolean;
+            automation: {
+              openScript: { exists: boolean; resolvedPath: string };
+              startAllScript: { exists: boolean; resolvedPath: string };
+            };
+          }>;
+        }
+      ).labs[0];
+      assert.equal(listedLab?.id, "campus");
+      assert.equal(
+        listedLab?.topologyPath,
+        resolve(serviceRoot, "test/fixtures/campus-network.topo"),
+      );
+      assert.equal(listedLab?.topologyPathExists, true);
+      assert.equal(listedLab?.automation.openScript.exists, true);
+      assert.equal(listedLab?.automation.startAllScript.exists, true);
+      assert.equal(
+        listedLab?.automation.startAllScript.resolvedPath,
+        resolve(serviceRoot, "scripts/click-start-all.ps1"),
+      );
+
+      const topology = await client.callTool({
+        name: "get_topology",
+        arguments: { labId: "campus" },
+      });
+      assert.deepEqual(
+        (topology.structuredContent as { counts: unknown }).counts,
+        { devices: 22, links: 24 },
+      );
+
+      const missing = await client.callTool({
+        name: "get_topology",
+        arguments: { labId: "missing" },
+      });
+      assert.equal(missing.isError, true);
+      assert.equal(
+        (missing.structuredContent as { error: { code: string } }).error.code,
+        "LAB_NOT_FOUND",
+      );
+
+      const runtime = await client.callTool({
+        name: "get_runtime",
+        arguments: { labId: "campus" },
+      });
+      assert.equal(runtime.isError, undefined);
+      assert.match(
+        (runtime.structuredContent as { projectIdentity: string }).projectIdentity,
+        /^(unverified|not_running|unknown)$/,
+      );
+    } finally {
+      await client.close();
+    }
+  });
+
+  test("keeps configure_acl_rule address schemas idempotent across the MCP parse path", async () => {
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [resolve(serviceRoot, "dist/src/index.js")],
+      cwd: serviceRoot,
+      env: createMcpServerEnvironment({
+        ENSP_MCP_CONFIG: resolve(
+          serviceRoot,
+          "test/fixtures/config/labs.test.json",
+        ),
+      }),
+      stderr: "pipe",
+    });
+    const client = new Client(
+      { name: "ensp-mcp-acl-schema-test", version: "1.0.0" },
+      { capabilities: {} },
+    );
+
+    try {
+      await client.connect(transport);
+      const validChanges = [
+        {
+          kind: "configure_acl_rule",
+          operation: "add",
+          target: {
+            aclNumber: 3000,
+            ruleId: 5,
+            action: "permit",
+            protocol: "ip",
+            source: { type: "any" },
+          },
+        },
+        {
+          kind: "configure_acl_rule",
+          operation: "add",
+          target: {
+            aclNumber: 3000,
+            ruleId: 10,
+            action: "deny",
+            protocol: "ip",
+            source: { type: "any" },
+            destination: { type: "any" },
+          },
+        },
+        {
+          kind: "configure_acl_rule",
+          operation: "add",
+          target: {
+            aclNumber: 3000,
+            ruleId: 15,
+            action: "permit",
+            protocol: "icmp",
+            source: {
+              type: "network",
+              network: "198.18.87.0",
+              prefixLength: 24,
+            },
+            destination: {
+              type: "network",
+              network: "198.18.89.0",
+              prefixLength: 24,
+            },
+            icmpType: "echo",
+          },
+        },
+      ];
+
+      for (const change of validChanges) {
+        const result = await client.callTool({
+          name: "plan_change",
+          arguments: {
+            labId: "campus",
+            device: "core01",
+            change,
+          },
+        });
+        assert.equal(result.isError, true);
+        assert.equal(
+          (result.structuredContent as { error: { code: string } }).error.code,
+          "CONFIGURATION_NOT_SAFE",
+        );
+      }
+
+      const invalidAny = await client.callTool({
+        name: "plan_change",
+        arguments: {
+          labId: "campus",
+          device: "core01",
+          change: {
+            kind: "configure_acl_rule",
+            operation: "add",
+            target: {
+              aclNumber: 3000,
+              ruleId: 20,
+              action: "permit",
+              protocol: "ip",
+              source: {
+                type: "any",
+                network: "198.18.87.0",
+                prefixLength: 24,
+              },
+            },
+          },
+        },
+      });
+      assert.equal(invalidAny.isError, true);
+      assert.match(
+        JSON.stringify(invalidAny),
+        /INVALID_ARGUMENT|Unrecognized keys|expected null/,
+      );
+    } finally {
+      await client.close();
+    }
+  });
+
+  test("resolves registered paths independently of the MCP process cwd", async () => {
+    const unrelatedCwd = await mkdtemp(resolve(serviceRoot, ".test-cwd-"));
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [resolve(serviceRoot, "dist/src/index.js")],
+      cwd: unrelatedCwd,
+      env: createMcpServerEnvironment({
+        ENSP_MCP_CONFIG: resolve(
+          serviceRoot,
+          "test/fixtures/config/labs.test.json",
+        ),
+      }),
+      stderr: "pipe",
+    });
+    const client = new Client(
+      { name: "ensp-mcp-cwd-test", version: "1.0.0" },
+      { capabilities: {} },
+    );
+
+    try {
+      await client.connect(transport);
+      const labs = await client.callTool({
+        name: "list_labs",
+        arguments: {},
+      });
+      assert.equal(labs.isError, undefined);
+      const lab = (
+        labs.structuredContent as {
+          labs: Array<{
+            id: string;
+            topologyPath: string;
+            automation: {
+              startAllScript: {
+                resolvedPath: string;
+                exists: boolean;
+                base: string;
+              };
+            };
+          }>;
+        }
+      ).labs.find((entry) => entry.id === "campus-lifecycle-test");
+      assert.ok(lab);
+      assert.equal(
+        lab.topologyPath,
+        resolve(serviceRoot, "test/fixtures/campus-network.topo"),
+      );
+      assert.equal(
+        lab.automation.startAllScript.resolvedPath,
+        resolve(serviceRoot, "scripts/click-start-all.ps1"),
+      );
+      assert.equal(lab.automation.startAllScript.exists, true);
+      assert.equal(lab.automation.startAllScript.base, "lab_root");
+    } finally {
+      await client.close();
+      await rm(unrelatedCwd, { recursive: true, force: true });
+    }
+  });
+});
