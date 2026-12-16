@@ -176,6 +176,7 @@ export class ConfigurationManager {
   readonly #plans = new Map<string, StoredConfigurationPlan>();
   #activePlanId: string | null = null;
   #applyInProgress = false;
+  #planning = false;
 
   constructor(
     config: ServerConfig,
@@ -250,14 +251,23 @@ export class ConfigurationManager {
       );
     }
     this.#pruneExpiredPlans();
-    if (this.#activePlanId) {
+    if (this.#planning || this.#activePlanId) {
       throw new AppError(
         "CHANGE_PLAN_CONFLICT",
-        "An unexpired configuration plan already exists. Apply it or wait for it to expire.",
+        "A configuration plan is being prepared or is still active.",
         { planId: this.#activePlanId },
       );
     }
 
+    this.#planning = true;
+    try {
+      return await this.#preparePlan(request);
+    } finally {
+      this.#planning = false;
+    }
+  }
+
+  async #preparePlan(request: VlanChangeRequest): Promise<Record<string, unknown>> {
     const acOnlyChange =
       request.change.kind === "configure_capwap_source" ||
       request.change.kind === "configure_wlan_service" ||

@@ -340,37 +340,9 @@ export class ConfigurationTransactionRunner {
         "final_verify",
         this.#snapshot,
       );
+      let finalVerification;
       try {
-        const finalVerification = await adapter.finalVerify(
-          context,
-          applied,
-          persistence,
-        );
-        if (!finalVerification.verified) {
-          return await this.finishCommitFailure(
-            adapter,
-            context,
-            applied,
-            persistence,
-            "final_verify",
-            {
-              code: "CONFIGURATION_SAVE_VERIFY_FAILED",
-              message: "Final running and startup configuration verification failed.",
-              details: finalVerification.details,
-            },
-            "finalVerificationError",
-          );
-        }
-        this.recordStage(
-          "final_verify",
-          "succeeded",
-          finalVerification.details,
-        );
-        this.setJournalStage(
-          "final_verify",
-          "succeeded",
-          finalVerification.details,
-        );
+        finalVerification = await adapter.finalVerify(context, applied, persistence);
       } catch (error) {
         return await this.finishCommitFailure(
           adapter,
@@ -382,6 +354,31 @@ export class ConfigurationTransactionRunner {
           "finalVerificationError",
         );
       }
+      if (!finalVerification.verified) {
+        return await this.finishCommitFailure(
+          adapter,
+          context,
+          applied,
+          persistence,
+          "final_verify",
+          {
+            code: "CONFIGURATION_SAVE_VERIFY_FAILED",
+            message: "Final running and startup configuration verification failed.",
+            details: finalVerification.details,
+          },
+          "finalVerificationError",
+        );
+      }
+      this.recordStage(
+        "final_verify",
+        "succeeded",
+        finalVerification.details,
+      );
+      this.setJournalStage(
+        "final_verify",
+        "succeeded",
+        finalVerification.details,
+      );
 
       this.#journal.error = null;
       this.#transactionLogPath = await this.writeTransactionJournal(
@@ -411,6 +408,27 @@ export class ConfigurationTransactionRunner {
       };
     } catch (error) {
       const appError = asAppError(error);
+      // A terminal write never changes the verified device outcome.
+      if (this.#journal.status !== "running") throw appError;
+      const stage = this.#journal.currentStage;
+      let outcome: TransactionStatus = this.#snapshot ? "rollback_failed" : "not_committed";
+      if (appError.code === "CONFIGURATION_JOURNAL_FAILED") {
+        // The stage marker is durably written before its device operation.
+        outcome = "not_committed";
+        try {
+          if (context !== null && stage === "final_verify") {
+            outcome = adapter.recoveryStatus(await adapter.recover(context));
+          } else if (context !== null && (stage === "readback" || stage === "save")) {
+            outcome = adapter.rollbackSucceeded(await adapter.rollback(context))
+              ? "rolled_back" : "rollback_failed";
+          }
+        } catch (recoveryError) {
+          outcome = "rollback_failed";
+          appError.details.recoveryError = asAppError(recoveryError).code;
+        }
+        appError.details.deviceStatus = outcome;
+        appError.details.stage = stage;
+      }
       if (this.#journal.currentStage) {
         this.setJournalStage(
           this.#journal.currentStage,
@@ -428,7 +446,7 @@ export class ConfigurationTransactionRunner {
       };
       try {
         await this.writeTransactionJournal(
-          this.#snapshot === null ? "not_committed" : "rollback_failed",
+          outcome,
           null,
           this.#snapshot,
         );
@@ -693,6 +711,14 @@ export class ConfigurationTransactionRunner {
     try {
       return await this.#transactionJournal.write(this.#journal);
     } catch (error) {
+      // Retry only the idempotent file write, never the device action.
+      if (status !== "running") {
+        try {
+          return await this.#transactionJournal.write(this.#journal);
+        } catch (retryError) {
+          error = retryError;
+        }
+      }
       const appError = asAppError(error);
       throw new AppError(
         "CONFIGURATION_JOURNAL_FAILED",
@@ -702,6 +728,11 @@ export class ConfigurationTransactionRunner {
           message: appError.message,
           details: appError.details,
           planId: this.#journal.planId,
+          ...(status !== "running" ? {
+            deviceStatus: status,
+            persistPolicy: this.#persistPolicy,
+            operationError: this.#journal.error,
+          } : {}),
         },
         { cause: error },
       );

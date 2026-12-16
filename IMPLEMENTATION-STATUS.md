@@ -451,3 +451,13 @@
     - 同值 `configure_endpoint_ipv4` 幂等：`changed: false`、`applyClicked: false`。
     - 可逆静态 IPv4 切换：`10.1.2.1` -> `10.1.2.3`（`changed: true`、`applyClicked: true`、`after.ipAddress: "10.1.2.3"`）-> 立即切回 `10.1.2.1`（`changed: true`、`after.ipAddress: "10.1.2.1"`），随后再次 `inspect_endpoint` 确认完全还原至 `10.1.2.1` / `255.255.255.128` / `10.1.2.126`。
   - `STA1` 安全边界验证：`inspect_endpoint(STA1)` 成功；`connect_sta_wlan(STA1, "Stage23Test", "wpa2-psk", ...)` 返回结构化 `ENDPOINT_WLAN_UNSUPPORTED`（`passwordInput: false`），响应与错误中无任何口令泄露。`campus` 全程保持只读未触碰。
+
+阶段 24 当前结果（已验收本地封版）：
+
+- 事务状态机、WAL 补偿与并发规划修复：
+  - `src/configuration.ts`：新增 `#planning` 互斥锁防止并发 `planChange` 的 TOCTOU 竞态。
+  - `src/configuration-transaction-runner.ts`：收窄 `final_verify` `try/catch` 防止二次补偿；非 `running` 终态 journal 写入增加单次幂等文件重试与 `CONFIGURATION_JOURNAL_FAILED` 透传字段；外层 `catch` 增加终态保护与按 stage 精确补偿。
+  - `test/configuration.test.ts`：新增 9 个并发规划与事务 WAL/补偿回归测试。
+- 阶段 24 独立验收结论：
+  - 本地 `npm test` 与隔离副本（`npm ci && npm run build && npm test`）均 **327/327** 全绿（12 suites，0 失败、0 跳过）。
+  - 3 个修复文件全 UTF-8 无 BOM CRLF、`git diff --check` 通过；98 个受控文件敏感信息与本机/外部路径扫描 0 命中；本地 `config/labs.json` 与 11 个既有未跟踪实训脚本完好未暂存。`campus` 全程保持只读未触碰。

@@ -4807,6 +4807,70 @@ function createManager(
 }
 
 describe("configuration planning and application", () => {
+  test("reserves planning before the first asynchronous lookup", async () => {
+    const manager = createManager(new FakeConfigurator());
+    const first = manager.planChange(request());
+    await assert.rejects(manager.planChange(request()), { code: "CHANGE_PLAN_CONFLICT" });
+    const plan = await first;
+    assert.equal((await manager.applyChange(String(plan.planId))).status, "verified");
+  });
+
+  for (const stage of ["apply", "readback", "save", "final_verify"] as const) {
+    test(`journal failure before ${stage} compensates only completed actions`, async () => {
+      const configurator = new FakeConfigurator();
+      const journal = new MemoryTransactionJournal();
+      const manager = createManager(configurator, {
+        transactionJournal: {
+          async write(record) {
+            if (record.currentStage === stage) throw new Error("disk unavailable");
+            return journal.write(record);
+          },
+        },
+      });
+      const plan = await manager.planChange(request());
+      const expected = stage === "apply" ? "not_committed" : "rolled_back";
+      await assert.rejects(manager.applyChange(String(plan.planId)), (error) =>
+        error instanceof AppError && error.code === "CONFIGURATION_JOURNAL_FAILED" &&
+        error.details.deviceStatus === expected);
+      assert.equal(journal.records.at(-1)?.status, expected);
+      assert.equal(configurator.calls.filter(c => c === "rollback").length,
+        stage === "apply" ? 0 : 1);
+    });
+  }
+
+  for (const status of ["committed", "rolled_back"] as const) {
+    for (const permanent of [false, true]) {
+      test(`${status} journal failure retries only the write (permanent=${permanent})`, async () => {
+        const configurator = new FakeConfigurator();
+        configurator.driftBeforeFinalVerify = status === "rolled_back";
+        const journal = new MemoryTransactionJournal();
+        let attempts = 0;
+        const manager = createManager(configurator, {
+          transactionJournal: {
+            async write(record) {
+              if (record.status === status && (++attempts === 1 || permanent)) {
+                throw new Error("disk unavailable");
+              }
+              return journal.write(record);
+            },
+          },
+        });
+        const plan = await manager.planChange(request());
+        const result = manager.applyChange(String(plan.planId));
+        if (permanent) {
+          await assert.rejects(result, (error) => error instanceof AppError &&
+            error.code === "CONFIGURATION_JOURNAL_FAILED" && error.details.deviceStatus === status);
+        } else {
+          await result;
+          assert.equal(journal.records.at(-1)?.status, status);
+        }
+        assert.equal(attempts, 2);
+        assert.equal(configurator.calls.filter(c => c === "rollback").length,
+          status === "rolled_back" ? 1 : 0);
+      });
+    }
+  }
+
   test("plans an absent VLAN and returns fixed forward and inverse actions", async () => {
     const configurator = new FakeConfigurator();
     const manager = createManager(configurator);
