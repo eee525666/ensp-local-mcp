@@ -33,6 +33,7 @@ describe("stdio MCP protocol", () => {
           "apply_change",
           "configure_endpoint_ipv4",
           "connect_sta_wlan",
+          "control_server_service",
           "get_device",
           "get_operation",
           "get_runtime",
@@ -45,11 +46,34 @@ describe("stdio MCP protocol", () => {
           "ping_device",
           "ping_endpoint",
           "plan_change",
+          "read_endpoint_logs",
+          "run_client_request",
           "save_device_config",
           "start_lab",
           "verify_console_mapping",
         ],
       );
+      for (const name of [
+        "ping_endpoint",
+        "inspect_endpoint",
+        "configure_endpoint_ipv4",
+        "connect_sta_wlan",
+        "control_server_service",
+        "run_client_request",
+        "read_endpoint_logs",
+      ]) {
+        const tool = tools.tools.find((candidate) => candidate.name === name);
+        const properties = (
+          tool?.inputSchema as
+            | { properties?: Record<string, { default?: unknown }> }
+            | undefined
+        )?.properties;
+        assert.equal(
+          properties?.autoOpenWindow?.default,
+          true,
+          `${name} must expose autoOpenWindow with default true`,
+        );
+      }
       const serverInfo = await client.callTool({
         name: "get_server_info",
         arguments: {},
@@ -61,7 +85,7 @@ describe("stdio MCP protocol", () => {
       );
       assert.equal(
         (serverInfo.structuredContent as { tools: string[] }).tools.length,
-        18,
+        21,
       );
       assert.equal(
         (
@@ -70,6 +94,24 @@ describe("stdio MCP protocol", () => {
           }
         ).helperProtocolVersion,
         1,
+      );
+      assert.deepEqual(
+        (
+          serverInfo.structuredContent as {
+            endpointCapabilities: {
+              windowAutoOpen: {
+                enabledByDefault: boolean;
+                requiresTopologyCanvasCoordinates: boolean;
+                verifiesExactTitleWindow: boolean;
+              };
+            };
+          }
+        ).endpointCapabilities.windowAutoOpen,
+        {
+          enabledByDefault: true,
+          requiresTopologyCanvasCoordinates: true,
+          verifiesExactTitleWindow: true,
+        },
       );
       assert.deepEqual(
         (
@@ -116,6 +158,15 @@ describe("stdio MCP protocol", () => {
         (topology.structuredContent as { counts: unknown }).counts,
         { devices: 22, links: 24 },
       );
+      const pc1 = (
+        topology.structuredContent as {
+          devices: Array<{
+            name: string;
+            canvasPosition: { x: number; y: number } | null;
+          }>;
+        }
+      ).devices.find((device) => device.name === "PC1");
+      assert.deepEqual(pc1?.canvasPosition, { x: 474, y: 716 });
 
       const missing = await client.callTool({
         name: "get_topology",
@@ -206,6 +257,31 @@ describe("stdio MCP protocol", () => {
             icmpType: "echo",
           },
         },
+        {
+          kind: "configure_acl_rule",
+          operation: "add",
+          target: {
+            aclNumber: 3015,
+            ruleId: 20,
+            action: "permit",
+            protocol: "tcp",
+            source: { type: "any" },
+            destinationPort: 21,
+          },
+        },
+        {
+          kind: "configure_acl_rule",
+          operation: "add",
+          target: {
+            aclNumber: 3015,
+            ruleId: 25,
+            action: "permit",
+            protocol: "udp",
+            source: { type: "any" },
+            destination: { type: "any" },
+            destinationPort: 53,
+          },
+        },
       ];
 
       for (const change of validChanges) {
@@ -221,6 +297,60 @@ describe("stdio MCP protocol", () => {
         assert.equal(
           (result.structuredContent as { error: { code: string } }).error.code,
           "CONFIGURATION_NOT_SAFE",
+        );
+      }
+
+      for (const target of [
+        {
+          aclNumber: 3015,
+          ruleId: 30,
+          action: "permit",
+          protocol: "tcp",
+          source: { type: "any" },
+          destinationPort: 0,
+        },
+        {
+          aclNumber: 3015,
+          ruleId: 35,
+          action: "permit",
+          protocol: "icmp",
+          source: { type: "any" },
+          icmpType: "echo",
+          destinationPort: 21,
+        },
+        {
+          aclNumber: 3015,
+          ruleId: 40,
+          action: "permit",
+          protocol: "ip",
+          source: { type: "any" },
+          destinationPort: 53,
+        },
+        {
+          aclNumber: 2000,
+          ruleId: 5,
+          action: "permit",
+          protocol: "ip",
+          source: { type: "any" },
+          destinationPort: 21,
+        },
+      ]) {
+        const invalid = await client.callTool({
+          name: "plan_change",
+          arguments: {
+            labId: "campus",
+            device: "core01",
+            change: {
+              kind: "configure_acl_rule",
+              operation: "add",
+              target,
+            },
+          },
+        });
+        assert.equal(invalid.isError, true);
+        assert.match(
+          JSON.stringify(invalid),
+          /INVALID_ARGUMENT|Invalid arguments|destinationPort|protocol|aclNumber/i,
         );
       }
 
@@ -251,6 +381,41 @@ describe("stdio MCP protocol", () => {
         JSON.stringify(invalidAny),
         /INVALID_ARGUMENT|Unrecognized keys|expected null/,
       );
+
+      for (const call of [
+        {
+          name: "control_server_service",
+          arguments: {
+            labId: "campus-lifecycle-test",
+            device: "PC1",
+            service: "http",
+            action: "start",
+          },
+        },
+        {
+          name: "run_client_request",
+          arguments: {
+            labId: "campus-lifecycle-test",
+            device: "PC1",
+            protocol: "http",
+            url: "http://198.18.89.10/index.html",
+          },
+        },
+        {
+          name: "read_endpoint_logs",
+          arguments: {
+            labId: "campus-lifecycle-test",
+            device: "PC1",
+          },
+        },
+      ]) {
+        const rejected = await client.callTool(call);
+        assert.equal(rejected.isError, true);
+        assert.match(
+          JSON.stringify(rejected),
+          /ENDPOINT_DEVICE_UNSUPPORTED|not a supported/i,
+        );
+      }
     } finally {
       await client.close();
     }

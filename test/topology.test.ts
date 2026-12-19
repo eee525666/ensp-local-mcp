@@ -90,6 +90,10 @@ describe("topology parsing", () => {
     assert.equal(topology.links.length, 24);
     assert.equal(new Set(topology.devices.map((device) => device.id)).size, 22);
     assert.ok(topology.devices.some((device) => device.name === "FTP服务器"));
+    assert.deepEqual(
+      findDevice(topology, "PC6").canvasPosition,
+      { x: 449, y: 86 },
+    );
 
     const aggregate01 = findDevice(topology, "Aggregation01");
     const neighbors = topology.neighborsByDeviceId.get(aggregate01.id) ?? [];
@@ -140,6 +144,33 @@ describe("topology parsing", () => {
     assert.ok(parsed.warnings.some((warning) => warning.includes("not unique")));
     assert.throws(() => findDevice(parsed, "same"), expectAppError("DEVICE_AMBIGUOUS"));
     assert.equal(findDevice(parsed, "a").id, "a");
+    assert.equal(findDevice(parsed, "a").canvasPosition, null);
+  });
+
+  test("rejects partial or non-finite device canvas coordinates", () => {
+    for (const attributes of [
+      'cx="100"',
+      'cy="200"',
+      'cx="NaN" cy="200"',
+      'cx="100" cy="Infinity"',
+    ]) {
+      const xml = `<?xml version="1.0"?><topo version="1"><devices>
+        <dev id="a" name="PC1" model="PC" com_port="0" ${attributes}/>
+        </devices><lines/></topo>`;
+      assert.throws(
+        () =>
+          parseTopology(
+            { text: xml, encoding: "utf-8" },
+            {
+              labId: "test",
+              revision: "a".repeat(64),
+              byteLength: xml.length,
+              fileModifiedAt: new Date().toISOString(),
+            },
+          ),
+        expectAppError("TOPOLOGY_INVALID"),
+      );
+    }
   });
 
   test("rejects DTD and entity declarations", () => {

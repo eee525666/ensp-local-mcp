@@ -44,7 +44,10 @@
     "helper:start-lab": "node scripts/helper-start-lab.mjs",
     "helper:operation": "node scripts/helper-operation.mjs",
     "helper:stop": "node scripts/stop-elevated-helper.mjs",
-    "test": "npm run build && node --test dist/test/app.test.js dist/test/config.test.js dist/test/configuration-journal.test.js dist/test/configuration.test.js dist/test/configuration-snapshot.test.js dist/test/console.test.js dist/test/endpoint.test.js dist/test/helper-client.test.js dist/test/helper-protocol.test.js dist/test/runtime-environment.test.js dist/test/topology.test.js dist/test/mcp.integration.test.js",
+    "helper:install-autostart": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/manage-helper-autostart.ps1 -Action install",
+    "helper:uninstall-autostart": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/manage-helper-autostart.ps1 -Action uninstall",
+    "helper:autostart-status": "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/manage-helper-autostart.ps1 -Action status",
+    "test": "npm run build && node --test --test-concurrency=1 dist/test/app.test.js dist/test/config.test.js dist/test/configuration-journal.test.js dist/test/configuration.test.js dist/test/configuration-snapshot.test.js dist/test/console.test.js dist/test/endpoint.test.js dist/test/helper-client.test.js dist/test/helper-protocol.test.js dist/test/runtime-environment.test.js dist/test/topology.test.js dist/test/mcp.integration.test.js",
     "verify": "npm run build && node --test dist/test/app.test.js dist/test/config.test.js dist/test/configuration-journal.test.js dist/test/configuration.test.js dist/test/configuration-snapshot.test.js dist/test/console.test.js dist/test/endpoint.test.js dist/test/helper-client.test.js dist/test/helper-protocol.test.js dist/test/runtime-environment.test.js dist/test/topology.test.js dist/test/mcp.integration.test.js"
   },
   "dependencies": {

@@ -988,8 +988,14 @@ export interface VlanPersistenceResult {
 export interface NatAclRule {
   sequence: number;
   action: "permit" | "deny";
+  protocol?: AclRuleProtocol;
   sourceNetwork: string | null;
   sourceWildcard: string | null;
+  destinationNetwork?: string | null;
+  destinationWildcard?: string | null;
+  icmpType?: string | null;
+  destinationPort?: number | null;
+  destinationPortToken?: string | null;
   raw: string;
 }
 
@@ -1173,6 +1179,7 @@ export interface AclRuleTarget {
   source: AclAddressSpec;
   destination: AclAddressSpec | null;
   icmpType: string | null;
+  destinationPort?: number | null;
 }
 
 export interface AclRuleDefinition {
@@ -1185,6 +1192,8 @@ export interface AclRuleDefinition {
   destinationNetwork: string | null;
   destinationWildcard: string | null;
   icmpType: string | null;
+  destinationPort?: number | null;
+  destinationPortToken?: string | null;
   raw: string;
 }
 
@@ -4852,58 +4861,65 @@ export function parseAclTable(output: string): NatAclTableObservation {
       output,
     };
   }
+  const tableAcls: NatAclEntry[] = [];
   let current: NatAclEntry | null = null;
   for (const line of normalized.split("\n")) {
+    const trimmed = line.trim();
+    if (trimmed === "") {
+      continue;
+    }
     const header =
-      /^(?:Basic\s+)?ACL\s+(\d+),\s*(\d+)\s+rules?\s*$/i.exec(line.trim());
+      /^(?:(Basic|Advanced)\s+)?ACL\s+(\d+),\s*(\d+)\s+rules?(?:\s+.*)?$/i.exec(
+        trimmed,
+      );
     if (header) {
-      const aclNumber = header[1];
-      const ruleCount = header[2];
-      if (aclNumber === undefined || ruleCount === undefined) {
+      const aclDigits = header[2];
+      const ruleDigits = header[3];
+      if (aclDigits === undefined || ruleDigits === undefined) {
         continue;
       }
+      const aclNumber = Number(aclDigits);
+      const declaredType = header[1]?.toLowerCase();
       current = {
-        aclNumber: Number(aclNumber),
-        type: "basic",
-        ruleCount: Number(ruleCount),
+        aclNumber,
+        type:
+          declaredType ??
+          (aclNumber >= 2000 && aclNumber <= 2999
+            ? "basic"
+            : aclNumber >= 3000 && aclNumber <= 3999
+              ? "advanced"
+              : "unknown"),
+        ruleCount: Number(ruleDigits),
         rules: [],
         exists: true,
       };
-      acls.push(current);
+      tableAcls.push(current);
       continue;
     }
-    if (current !== null) {
-      const rule =
-        /^\s*rule\s+(\d+)\s+(permit|deny)\s+source\s+(\S+)(?:\s+(\S+))?\s*$/i.exec(
-          line,
-        );
-      if (rule) {
-        const sequence = rule[1];
-        const action = rule[2];
-        const sourceNetwork = rule[3];
-        if (
-          sequence === undefined ||
-          action === undefined ||
-          sourceNetwork === undefined
-        ) {
-          continue;
-        }
-        current.rules.push({
-          sequence: Number(sequence),
-          action: action.toLowerCase() as "permit" | "deny",
-          sourceNetwork,
-          sourceWildcard: rule[4] ?? null,
-          raw: line.trim(),
-        });
-      } else if (/^[^\s]/.test(line) && line.trim() !== "") {
-        current = null;
-      }
+    if (current === null || !/^rule\s+\d+\b/i.test(trimmed)) {
+      continue;
+    }
+    const parsed = parseAclRuleDefinition(trimmed, current.aclNumber);
+    if (parsed !== null) {
+      current.rules.push({
+        sequence: parsed.sequence,
+        action: parsed.action,
+        protocol: parsed.protocol,
+        sourceNetwork: parsed.sourceNetwork,
+        sourceWildcard: parsed.sourceWildcard,
+        destinationNetwork: parsed.destinationNetwork,
+        destinationWildcard: parsed.destinationWildcard,
+        icmpType: parsed.icmpType,
+        destinationPort: parsed.destinationPort ?? null,
+        destinationPortToken: parsed.destinationPortToken ?? null,
+        raw: parsed.raw,
+      });
     }
   }
   return {
     kind: "acl",
-    acls,
-    aclCount: acls.length,
+    acls: tableAcls,
+    aclCount: tableAcls.length,
     prompt: "",
     output,
   };
@@ -4957,6 +4973,26 @@ export function aclRuleCommand(
       wildcardFromPrefix(target.destination.prefixLength),
     );
   }
+  const destinationPort = target.destinationPort ?? null;
+  if (destinationPort !== null) {
+    if (target.protocol !== "tcp" && target.protocol !== "udp") {
+      throw new AppError(
+        "INVALID_ARGUMENT",
+        "ACL destinationPort requires protocol tcp or udp.",
+      );
+    }
+    if (
+      !Number.isInteger(destinationPort) ||
+      destinationPort < 1 ||
+      destinationPort > 65535
+    ) {
+      throw new AppError(
+        "INVALID_ARGUMENT",
+        "ACL destinationPort must be an integer from 1 through 65535.",
+      );
+    }
+    parts.push("destination-port", "eq", String(destinationPort));
+  }
   if (target.icmpType !== null) {
     parts.push("icmp-type", target.icmpType);
   }
@@ -4991,7 +5027,10 @@ export function aclRuleMatchesTarget(
   ) {
     return false;
   }
-  return rule.icmpType === target.icmpType;
+  return (
+    rule.icmpType === target.icmpType &&
+    (rule.destinationPort ?? null) === (target.destinationPort ?? null)
+  );
 }
 
 export function parseAclRuleConfiguration(
@@ -5219,6 +5258,8 @@ function parseAclRuleDefinition(
   let destinationNetwork: string | null = null;
   let destinationWildcard: string | null = null;
   let icmpType: string | null = null;
+  let destinationPort: number | null = null;
+  let destinationPortToken: string | null = null;
   while (index < tokens.length) {
     const keyword = tokens[index]?.toLowerCase();
     if (keyword === "source" || keyword === "destination") {
@@ -5252,6 +5293,24 @@ function parseAclRuleDefinition(
       index += 2;
       continue;
     }
+    if (keyword === "destination-port") {
+      if (protocol !== "tcp" && protocol !== "udp") {
+        return null;
+      }
+      const operator = tokens[index + 1]?.toLowerCase();
+      const portToken = tokens[index + 2]?.toLowerCase();
+      if (operator !== "eq" || portToken === undefined) {
+        return null;
+      }
+      const parsedDestinationPort = aclDestinationPortFromToken(portToken);
+      if (parsedDestinationPort === null) {
+        return null;
+      }
+      destinationPort = parsedDestinationPort;
+      destinationPortToken = portToken;
+      index += 3;
+      continue;
+    }
     index += 1;
   }
   const parsed: AclRuleDefinition = {
@@ -5264,6 +5323,8 @@ function parseAclRuleDefinition(
     destinationNetwork,
     destinationWildcard,
     icmpType,
+    destinationPort,
+    destinationPortToken,
     raw: trimmed,
   };
   const normalizedRaw = normalizeAclRuleWhitespace(trimmed);
@@ -5311,10 +5372,22 @@ function canonicalAclRule(
   } else if (includeDestinationAny) {
     parts.push("destination", "any");
   }
+  if (rule.destinationPort !== undefined && rule.destinationPort !== null) {
+    parts.push(
+      "destination-port",
+      "eq",
+      rule.destinationPortToken ?? String(rule.destinationPort),
+    );
+  }
   if (rule.icmpType !== null) {
     parts.push("icmp-type", rule.icmpType);
   }
   return parts.join(" ");
+}
+
+function aclDestinationPortFromToken(token: string): number | null {
+  const port = normalizeHuaweiVrpPort(token);
+  return port !== null && port >= 1 && port <= 65535 ? port : null;
 }
 
 function normalizeAclRuleWhitespace(value: string): string {
@@ -5334,8 +5407,13 @@ function aclAddressMatchesTarget(
     observedNetwork === target.network &&
     observedWildcard !== null &&
     target.prefixLength !== null &&
-    observedWildcard === wildcardFromPrefix(target.prefixLength)
+    normalizeAclWildcard(observedWildcard) ===
+      wildcardFromPrefix(target.prefixLength)
   );
+}
+
+function normalizeAclWildcard(value: string): string {
+  return value === "0" ? "0.0.0.0" : value;
 }
 
 function absentAclRuleObservation(

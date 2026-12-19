@@ -1,15 +1,97 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { describe, test } from "node:test";
 import { AppError } from "../src/errors.js";
 import {
+  endpointClientRequestWorkerResultSchema,
   endpointControlWorkerResultSchema,
+  endpointLogsWorkerResultSchema,
   endpointPingWorkerResultSchema,
+  endpointServerServiceWorkerResultSchema,
+  encodePowerShellWorkerJson,
   parseEndpointPingOutput,
+  runEndpointControlWorker,
+  runEndpointPingWorker,
+  runEndpointServiceWorker,
+  redactEndpointSecretValue,
 } from "../src/endpoint.js";
+import {
+  endpointOpenWindowWorkerResultSchema,
+  runEndpointOpenWindowWorker,
+} from "../src/endpoint-window.js";
 
 const serviceRoot = resolve(process.cwd());
+
+type PowerShellOptions = {
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+  timeoutMs?: number;
+};
+
+function runPowerShell(
+  args: string[],
+  options: PowerShellOptions = {},
+): Promise<{ stdout: string; stderr: string }> {
+  const timeoutMs = options.timeoutMs ?? 20_000;
+  return new Promise((resolvePromise, reject) => {
+    const child = spawn("powershell.exe", args, {
+      cwd: options.cwd ?? serviceRoot,
+      env: options.env ?? process.env,
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    let settled = false;
+    let timer: NodeJS.Timeout | undefined;
+    const finish = (complete: () => void): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+      complete();
+    };
+    timer = setTimeout(() => {
+      child.kill();
+      finish(() =>
+        reject(
+          new Error(
+            `Windows PowerShell did not finish within ${timeoutMs} ms.`,
+          ),
+        ),
+      );
+    }, timeoutMs);
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      stdout += chunk;
+    });
+    child.stderr.on("data", (chunk: string) => {
+      stderr += chunk;
+    });
+    child.once("error", (error) => {
+      finish(() => reject(error));
+    });
+    child.once("close", (code, signal) => {
+      finish(() => {
+        if (code === 0) {
+          resolvePromise({ stdout, stderr });
+          return;
+        }
+        reject(
+          new Error(
+            `Windows PowerShell failed (code=${String(code)}, signal=${String(signal)}): ${stderr || stdout}`,
+          ),
+        );
+      });
+    });
+  });
+}
 
 describe("eNSP endpoint ping parsing", () => {
   test("keeps the endpoint worker ASCII-only for Windows PowerShell 5.1", async () => {
@@ -22,6 +104,8 @@ describe("eNSP endpoint ping parsing", () => {
     assert.match(script, /\\u53d1\\u9001/);
     assert.match(script, /\\u63a5\\u6536/);
     assert.match(script, /\\u672a\\u914d/);
+    assert.match(script, /ValidateSet\('endpoint_ping'\)/);
+    assert.match(script, /\[Console\]::InputEncoding/);
   });
 
   test("does not pass a process-local tab rectangle pointer across processes", async () => {
@@ -141,6 +225,583 @@ describe("eNSP endpoint ping parsing", () => {
     assert.match(script, /Find-ControlById -Id 1026/);
     assert.match(script, /SelectionItemPattern/);
     assert.match(script, /\[REDACTED\]/);
+    assert.match(
+      script,
+      /ValidateSet\('endpoint_inspect', 'endpoint_configure_ipv4', 'endpoint_connect_wlan'\)/,
+    );
+    assert.match(script, /\[Convert\]::FromBase64String/);
+    assert.match(script, /\$actionName -cne \$Action/);
+  });
+
+  test("keeps the Server/Client GUI bridge pure ASCII, coordinate-free, and PowerShell 5.1 parseable", async () => {
+    const scriptPath = resolve(serviceRoot, "scripts", "endpoint-services.ps1");
+    const script = await readFile(scriptPath, "utf8");
+    assert.doesNotMatch(script, /[^\x00-\x7F]/);
+    assert.doesNotMatch(
+      script,
+      /SetCursorPos|mouse_event|SendInput|Invoke-Expression|Start-Process|cmd\.exe|TCM_GETITEMRECT|GetTabRect/i,
+    );
+    assert.match(script, /Get-Process -Name 'eNSP_Client', 'eNSP_PCServer'/);
+    assert.match(script, /ShowWindow\(\$window, 9\)/);
+    assert.match(script, /TCM_SETCURSEL/);
+    assert.match(script, /BM_CLICK/);
+    assert.match(script, /WM_SETTEXT/);
+    assert.match(script, /SelectionItemPattern/);
+    assert.match(script, /InvokePattern/);
+    assert.match(script, /ValuePattern/);
+    assert.match(script, /\[Console\]::In\.ReadToEnd\(\)/);
+    assert.match(script, /Protect-SensitiveText/);
+    assert.match(script, /\[REDACTED\]/);
+    assert.doesNotMatch(script, /SetForegroundWindow/);
+    assert.match(
+      script,
+      /ValidateSet\('endpoint_server_service', 'endpoint_client_request', 'endpoint_read_logs'\)/,
+    );
+    assert.match(script, /\[Convert\]::FromBase64String/);
+    assert.match(script, /\$actionName -cne \$Action/);
+    const authorizationPattern = script.indexOf(
+      "authorization\\s*:\\s*(?:basic|bearer)\\s+",
+    );
+    const genericCredentialPattern = script.indexOf(
+      "(password|passwd|pwd|secret|token)",
+    );
+    assert.notEqual(authorizationPattern, -1);
+    assert.notEqual(genericCredentialPattern, -1);
+    assert.ok(authorizationPattern < genericCredentialPattern);
+    assert.match(script, /ftp:\/\/\[\^\/\\s:@\]\+:/);
+
+    const powershell = await runPowerShell(
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "$tokens=$null; $errors=$null; " +
+          "[void][System.Management.Automation.Language.Parser]::ParseFile(" +
+          "$env:ENSP_ENDPOINT_SCRIPT_PATH,[ref]$tokens,[ref]$errors); " +
+          "if ($errors.Count -gt 0) { $errors | ForEach-Object { $_.Message }; exit 1 }; " +
+          "Write-Output 'AST_OK'",
+      ],
+      {
+        cwd: serviceRoot,
+        env: {
+          ...process.env,
+          ENSP_ENDPOINT_SCRIPT_PATH: scriptPath,
+        },
+      },
+    );
+    assert.match(powershell.stdout, /AST_OK/);
+  });
+
+  test("keeps the automatic window opener ASCII-only, fixed-action, and safety-gated", async () => {
+    const scriptPath = resolve(
+      serviceRoot,
+      "scripts",
+      "endpoint-open-window.ps1",
+    );
+    const script = await readFile(scriptPath, "utf8");
+
+    assert.doesNotMatch(script, /[^\x00-\x7F]/);
+    assert.doesNotMatch(
+      script,
+      /Invoke-Expression|Start-Process|cmd\.exe|TCM_GETITEMRECT|GetTabRect/i,
+    );
+    assert.doesNotMatch(script, /payload\.params\.command/i);
+    assert.match(script, /ValidateSet\('endpoint_open_window'\)/);
+    assert.match(script, /\[Convert\]::FromBase64String/);
+    assert.match(script, /\[Text\.UTF8Encoding\]::new\(\$false\)/);
+    assert.match(script, /Try-Invoke-UiaEndpoint/);
+    assert.match(script, /InvokePattern/);
+    assert.match(script, /\$selectedCount -eq 1/);
+    assert.match(script, /FindCanvasChild/);
+    assert.match(script, /PostCanvasDoubleClick/);
+    assert.match(script, /0x0203/);
+    assert.match(script, /GetDpiForWindowSafe/);
+    assert.match(script, /GetClientSize/);
+    assert.match(script, /outside the visible canvas; no click was sent/);
+    assert.match(script, /SetCursorPos/);
+    assert.match(script, /previousCursor/);
+    assert.match(script, /cursorRestored/);
+    assert.match(script, /GetCursorPos\(out actual\)/);
+    assert.match(script, /GetForegroundWindow\(\) != expectedForeground/);
+    assert.match(script, /if \(-not \$precisionClickDelivered\)/);
+    assert.match(script, /no precision click was sent/);
+    assert.match(script, /SetWindowForeground/);
+    assert.match(script, /foregroundConfirmed/);
+    assert.match(script, /Wait-ExactEndpointWindow/);
+    assert.match(script, /GetWindowTextValue\(\$Handle\) -ceq \$ExpectedTitle/);
+    assert.match(script, /Find-NewMismatchedEndpointWindow/);
+    assert.match(script, /mismatchedWindowObserved = \$true/);
+    assert.match(script, /no precision click was attempted/);
+
+    const powershell = await runPowerShell(
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "$tokens=$null; $errors=$null; " +
+          "[void][System.Management.Automation.Language.Parser]::ParseFile(" +
+          "$env:ENSP_ENDPOINT_SCRIPT_PATH,[ref]$tokens,[ref]$errors); " +
+          "if ($errors.Count -gt 0) { $errors | ForEach-Object { $_.Message }; exit 1 }; " +
+          "Write-Output 'AST_OK'",
+      ],
+      {
+        cwd: serviceRoot,
+        env: {
+          ...process.env,
+          ENSP_ENDPOINT_SCRIPT_PATH: scriptPath,
+        },
+      },
+    );
+    assert.match(powershell.stdout, /AST_OK/);
+  });
+
+  test("validates structured window-open evidence and all allowed methods", () => {
+    const base = {
+      status: "ok",
+      action: "open_window",
+      deviceTitle: "PC1",
+      elapsedMs: 120,
+      opened: true,
+      alreadyOpen: false,
+      method: "background_message",
+      message: "exact title verified",
+      diagnostics: {
+        endpointWindowFound: true,
+        mainWindowFound: true,
+        mainWindowClassName: "eNSP_Client",
+        canvasClassName: "CanvasHost",
+        dpi: 96,
+        dpiScale: 1,
+        coordinateInsideCanvas: true,
+        uiaInvokeAttempted: false,
+        backgroundMessageDelivered: true,
+        precisionDoubleClickAttempted: false,
+        foregroundConfirmed: false,
+        cursorRestored: false,
+        mismatchedWindowObserved: false,
+      },
+    };
+    assert.deepEqual(endpointOpenWindowWorkerResultSchema.parse(base), base);
+    for (const method of [
+      "existing_window",
+      "uia_invoke",
+      "background_message",
+      "precision_double_click",
+    ]) {
+      assert.equal(
+        endpointOpenWindowWorkerResultSchema.safeParse({
+          ...base,
+          method,
+        }).success,
+        true,
+      );
+    }
+    assert.equal(
+      endpointOpenWindowWorkerResultSchema.safeParse({
+        ...base,
+        action: "read_logs",
+      }).success,
+      false,
+    );
+  });
+
+  test("keeps autostart management and double-click launch safe and ASCII-only", async () => {
+    const managePath = resolve(
+      serviceRoot,
+      "scripts",
+      "manage-helper-autostart.ps1",
+    );
+    const manage = await readFile(managePath, "utf8");
+    const launcher = await readFile(
+      resolve(serviceRoot, "scripts", "start-elevated-helper.ps1"),
+      "utf8",
+    );
+    const command = await readFile(
+      resolve(serviceRoot, "scripts", "start-helper.cmd"),
+      "utf8",
+    );
+    const packageJson = JSON.parse(
+      await readFile(resolve(serviceRoot, "package.json"), "utf8"),
+    ) as { scripts: Record<string, string> };
+
+    assert.doesNotMatch(manage, /[^\x00-\x7F]/);
+    assert.doesNotMatch(launcher, /[^\x00-\x7F]/);
+    assert.doesNotMatch(command, /[^\x00-\x7F]/);
+    assert.match(manage, /ValidateSet\('install', 'uninstall', 'status'\)/);
+    assert.match(manage, /New-ScheduledTaskTrigger -AtLogOn/);
+    assert.match(manage, /-LogonType Interactive/);
+    assert.match(manage, /-RunLevel Highest/);
+    assert.match(manage, /-NoElevationRequest/);
+    assert.match(manage, /-WindowStyle Hidden/);
+    assert.match(manage, /Test-LoopbackTcpPort/);
+    assert.match(manage, /helperReachable/);
+    assert.match(launcher, /\[switch\]\$NoElevationRequest/);
+    assert.match(launcher, /if \(-not \$NoElevationRequest\)/);
+    assert.doesNotMatch(launcher, /\[Convert\]::ToHexString/);
+    assert.match(launcher, /'\{0:x2\}' -f \$_/);
+    assert.match(command, /%~dp0start-elevated-helper\.ps1/);
+    assert.match(
+      packageJson.scripts["helper:install-autostart"] ?? "",
+      /manage-helper-autostart\.ps1 -Action install/,
+    );
+    assert.match(
+      packageJson.scripts["helper:uninstall-autostart"] ?? "",
+      /manage-helper-autostart\.ps1 -Action uninstall/,
+    );
+    assert.match(
+      packageJson.scripts["helper:autostart-status"] ?? "",
+      /manage-helper-autostart\.ps1 -Action status/,
+    );
+    assert.doesNotMatch(
+      `${manage}\n${launcher}\n${command}`,
+      /[A-Za-z]:\\Users\\|\\Desktop\\/i,
+    );
+
+    const powershell = await runPowerShell(
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "$paths=@($env:ENSP_AUTOSTART_AND_LAUNCHER.Split(';')); " +
+          "foreach ($path in $paths) { $tokens=$null; $errors=$null; " +
+          "[void][System.Management.Automation.Language.Parser]::ParseFile(" +
+          "$path,[ref]$tokens,[ref]$errors); if ($errors.Count -gt 0) { " +
+          "$errors | ForEach-Object { $_.Message }; exit 1 } }; " +
+          "Write-Output 'AST_OK'",
+      ],
+      {
+        cwd: serviceRoot,
+        env: {
+          ...process.env,
+          ENSP_AUTOSTART_AND_LAUNCHER: `${managePath};${resolve(
+            serviceRoot,
+            "scripts",
+            "start-elevated-helper.ps1",
+          )}`,
+        },
+      },
+    );
+    assert.match(powershell.stdout, /AST_OK/);
+  });
+
+  test("returns deterministic structured autostart status for installed and missing tasks", async () => {
+    const managePath = resolve(
+      serviceRoot,
+      "scripts",
+      "manage-helper-autostart.ps1",
+    );
+    const probePath = resolve(
+      serviceRoot,
+      "test",
+      "fixtures",
+      "autostart-status-probe.ps1",
+    );
+    async function probe(mockState: "installed" | "missing") {
+      const result = await runPowerShell(
+        [
+          "-NoProfile",
+          "-NonInteractive",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          probePath,
+          "-ManageScriptPath",
+          managePath,
+          "-MockState",
+          mockState,
+        ],
+        { cwd: serviceRoot },
+      );
+      return JSON.parse(result.stdout.trim()) as {
+        action: string;
+        taskName: string;
+        installed: boolean;
+        state: string;
+        runLevel: string | null;
+        userId: string | null;
+        lastRunTime: string | null;
+        lastTaskResult: number | null;
+        helperReachable: boolean;
+        pipeExists: boolean;
+        helperProtocolVersion: number;
+      };
+    }
+
+    const installed = await probe("installed");
+    assert.equal(installed.action, "autostart_status");
+    assert.equal(installed.taskName, "eNSP Local MCP Helper");
+    assert.equal(installed.installed, true);
+    assert.equal(installed.state, "Ready");
+    assert.equal(installed.runLevel, "Highest");
+    assert.equal(installed.userId, "TEST\\User");
+    assert.match(installed.lastRunTime ?? "", /^2026-01-02T03:04:05/);
+    assert.equal(installed.lastTaskResult, 0);
+    assert.equal(installed.helperReachable, true);
+    assert.equal(installed.pipeExists, true);
+    assert.equal(installed.helperProtocolVersion, 1);
+
+    const missing = await probe("missing");
+    assert.equal(missing.installed, false);
+    assert.equal(missing.state, "not_installed");
+    assert.equal(missing.runLevel, null);
+    assert.equal(missing.userId, null);
+    assert.equal(missing.lastRunTime, null);
+    assert.equal(missing.lastTaskResult, null);
+    assert.equal(missing.helperReachable, false);
+    assert.equal(missing.pipeExists, false);
+  });
+
+  test("encodes PowerShell worker JSON as pure ASCII Base64 UTF-8", () => {
+    const payload = {
+      action: "endpoint_read_logs",
+      params: {
+        deviceTitle: "FTP服务器",
+        endpointRole: "server",
+        timeoutMs: 15_000,
+      },
+    };
+    const encoded = encodePowerShellWorkerJson(payload);
+    assert.match(encoded, /^[A-Za-z0-9+/]+={0,2}$/);
+    assert.equal(
+      Buffer.from(encoded, "base64").toString("utf8"),
+      JSON.stringify(payload),
+    );
+  });
+
+  test("keeps Chinese device names and action contracts across real PowerShell worker paths", async () => {
+    // The unique Chinese title cannot match any real eNSP window; each worker
+    // therefore exits through its structured window_not_found path.
+    const unavailableTitle = `阶段26中文端点不存在-${process.pid}-${Date.now()}`;
+
+    const inspect = await runEndpointControlWorker(serviceRoot, {
+      action: "endpoint_inspect",
+      params: {
+        deviceTitle: unavailableTitle,
+        endpointKind: "pc",
+        timeoutMs: 3_000,
+      },
+    });
+    assert.equal(inspect.status, "window_not_found");
+    assert.equal(inspect.action, "inspect");
+    assert.equal(inspect.deviceTitle, unavailableTitle);
+
+    const configured = await runEndpointControlWorker(serviceRoot, {
+      action: "endpoint_configure_ipv4",
+      params: {
+        deviceTitle: unavailableTitle,
+        endpointKind: "pc",
+        mode: "dhcp",
+        timeoutMs: 5_000,
+      },
+    });
+    assert.equal(configured.status, "window_not_found");
+    assert.equal(configured.action, "configure_ipv4");
+    assert.equal(configured.deviceTitle, unavailableTitle);
+
+    const connected = await runEndpointControlWorker(serviceRoot, {
+      action: "endpoint_connect_wlan",
+      params: {
+        deviceTitle: unavailableTitle,
+        endpointKind: "sta",
+        ssid: "STAGE26-TEST",
+        securityMode: "open",
+        timeoutMs: 5_000,
+      },
+    });
+    assert.equal(connected.status, "window_not_found");
+    assert.equal(connected.action, "connect_wlan");
+    assert.equal(connected.deviceTitle, unavailableTitle);
+    assert.deepEqual(connected.credentials, { password: "[REDACTED]" });
+
+    const service = await runEndpointServiceWorker(serviceRoot, {
+      action: "endpoint_server_service",
+      params: {
+        deviceTitle: unavailableTitle,
+        endpointRole: "server",
+        service: "http",
+        action: "start",
+        timeoutMs: 5_000,
+      },
+    });
+    assert.equal(service.status, "window_not_found");
+    assert.equal(service.action, "server_service");
+    assert.equal(service.deviceTitle, unavailableTitle);
+    assert.equal(service.service, "http");
+    assert.equal(service.requestedAction, "start");
+
+    const client = await runEndpointServiceWorker(serviceRoot, {
+      action: "endpoint_client_request",
+      params: {
+        deviceTitle: unavailableTitle,
+        endpointRole: "client",
+        protocol: "http",
+        url: "http://198.18.89.10/index.html",
+        timeoutMs: 5_000,
+      },
+    });
+    assert.equal(client.status, "window_not_found");
+    assert.equal(client.action, "client_request");
+    assert.equal(client.deviceTitle, unavailableTitle);
+    assert.equal(client.protocol, "http");
+    assert.equal(client.requestAction, "request");
+
+    const logs = await runEndpointServiceWorker(serviceRoot, {
+      action: "endpoint_read_logs",
+      params: {
+        deviceTitle: unavailableTitle,
+        endpointRole: "server",
+        timeoutMs: 3_000,
+      },
+    });
+    assert.equal(logs.status, "window_not_found");
+    assert.equal(logs.action, "read_logs");
+    assert.equal(logs.deviceTitle, unavailableTitle);
+    assert.equal(logs.collectionSource, "server_log_tab");
+
+    const ping = await runEndpointPingWorker(serviceRoot, {
+      deviceTitle: unavailableTitle,
+      targetIp: "198.18.89.10",
+      count: 4,
+      timeoutMs: 3_000,
+    });
+    assert.equal(ping.status, "window_not_found");
+    assert.equal(ping.deviceTitle, unavailableTitle);
+    assert.equal(ping.targetIp, "198.18.89.10");
+
+    // No canvas coordinates are supplied, so even an interactive eNSP desktop
+    // cannot enter the precision-click fallback during the self-contained test.
+    const opened = await runEndpointOpenWindowWorker(serviceRoot, {
+      deviceTitle: unavailableTitle,
+      canvasPosition: null,
+      timeoutMs: 3_000,
+    });
+    assert.ok(
+      opened.status === "coordinate_missing" ||
+        opened.status === "window_not_found",
+    );
+    assert.equal(opened.action, "open_window");
+    assert.equal(opened.deviceTitle, unavailableTitle);
+    assert.equal(opened.diagnostics.precisionDoubleClickAttempted, false);
+    assert.equal(opened.opened, false);
+  });
+
+  test("redacts a Client password from every returned worker string", () => {
+    const secret = Buffer.from(
+      "c3RhZ2UtMjYtcmVkYWN0aW9uLXRlc3Q=",
+      "base64",
+    ).toString("utf8");
+    const redacted = redactEndpointSecretValue(
+      {
+        message: `login failed for ${secret}`,
+        output: [`password=${secret}`, { repeated: `${secret}:${secret}` }],
+        credentials: { password: "[REDACTED]" },
+      },
+      secret,
+    );
+    assert.equal(JSON.stringify(redacted).includes(secret), false);
+    assert.match(JSON.stringify(redacted), /\[REDACTED\]/);
+  });
+
+  test("validates structured Server service, Client request, and log worker results", () => {
+    const window = {
+      found: true,
+      processId: 101,
+      processName: "eNSP_PCServer",
+      title: "Server1",
+      handle: "100",
+      visibleBefore: true,
+      minimizedBefore: false,
+      restored: false,
+      visibleAfterRestore: true,
+    };
+    const service = {
+      status: "ok",
+      action: "server_service",
+      deviceTitle: "Server1",
+      endpointRole: "server",
+      message: "",
+      elapsedMs: 20,
+      window,
+      controls: {
+        httpTab: true,
+        ftpTab: true,
+        startButton: true,
+        stopButton: false,
+        statusRegion: true,
+      },
+      service: "http",
+      requestedAction: "start",
+      tabSelected: true,
+      beforeState: "stopped",
+      afterState: "running",
+      invoked: true,
+      changed: true,
+    };
+    assert.deepEqual(
+      endpointServerServiceWorkerResultSchema.parse(service),
+      service,
+    );
+    const client = {
+      status: "ok",
+      action: "client_request",
+      deviceTitle: "Client1",
+      endpointRole: "client",
+      message: "",
+      elapsedMs: 30,
+      window,
+      controls: {
+        httpTab: true,
+        ftpTab: true,
+        hostInput: true,
+        portInput: true,
+        pathInput: false,
+        usernameInput: true,
+        passwordInput: true,
+        remotePathInput: true,
+        loginButton: true,
+        listButton: true,
+        getButton: true,
+        requestButton: false,
+        outputArea: true,
+      },
+      protocol: "ftp",
+      requestAction: "get",
+      tabSelected: true,
+      loginInvoked: true,
+      actionInvoked: true,
+      output: "226 Transfer complete",
+      outputLineCount: 1,
+      changed: true,
+      credentials: { password: "[REDACTED]" },
+    };
+    assert.deepEqual(
+      endpointClientRequestWorkerResultSchema.parse(client),
+      client,
+    );
+    assert.equal(
+      endpointClientRequestWorkerResultSchema.safeParse({
+        ...client,
+        credentials: { password: "not-redacted" },
+      }).success,
+      false,
+    );
+    const logs = {
+      status: "ok",
+      action: "read_logs",
+      deviceTitle: "Server1",
+      endpointRole: "server",
+      message: "",
+      elapsedMs: 10,
+      window,
+      controls: { logTab: true, outputArea: true },
+      collectionSource: "server_log_tab",
+      tabSelected: true,
+      lines: ["HTTP service started", "Authorization: Bearer [REDACTED]"],
+      lineCount: 2,
+      truncated: false,
+      redactionApplied: true,
+    };
+    assert.deepEqual(endpointLogsWorkerResultSchema.parse(logs), logs);
   });
 
   test("validates structured endpoint control worker results and redaction", () => {

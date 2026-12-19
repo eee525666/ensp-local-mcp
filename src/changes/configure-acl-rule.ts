@@ -93,6 +93,7 @@ function normalizeAclTarget(target: AclRuleTarget): AclRuleTarget {
             prefixLength: target.destination.prefixLength ?? null,
           },
     icmpType: target.icmpType ?? null,
+    destinationPort: target.destinationPort ?? null,
   };
 }
 
@@ -378,7 +379,7 @@ function projectPlan(
     identity: plan.identity,
     warnings: [
       ...topologyWarnings,
-      "ACL rules are limited to structured IPv4 source/destination and optional ICMP type fields.",
+      "ACL rules are limited to structured IPv4 source/destination, optional ICMP type, and TCP/UDP destinationPort fields.",
       "The change is committed only after running and startup configuration verification.",
     ],
   };

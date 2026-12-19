@@ -7,10 +7,14 @@ import { z } from "zod";
 import { defaultConfigPath, loadConfig } from "./config.js";
 import { AppError, asAppError } from "./errors.js";
 import {
+  endpointClientRequestParamsSchema,
   endpointConfigureIpv4ParamsSchema,
   endpointConnectWlanParamsSchema,
   endpointInspectParamsSchema,
+  endpointOpenWindowParamsSchema,
   endpointPingParamsSchema,
+  endpointReadLogsParamsSchema,
+  endpointServerServiceParamsSchema,
   helperPipePath,
   helperRequestSchema,
   helperVersion,
@@ -20,7 +24,9 @@ import {
 import {
   runEndpointControlWorker,
   runEndpointPingWorker,
+  runEndpointServiceWorker,
 } from "./endpoint.js";
+import { runEndpointOpenWindowWorker } from "./endpoint-window.js";
 import { LifecycleManager } from "./lifecycle.js";
 import { createLogger } from "./logger.js";
 import { WindowsRuntimeObserver } from "./runtime.js";
@@ -96,6 +102,11 @@ async function main(): Promise<void> {
         version: 1,
         perRequestWindowEnumeration: true,
         credentialRedaction: true,
+        automaticWindowOpen: true,
+        exactTitleWindowVerification: true,
+        serverServiceControl: true,
+        clientApplications: ["http", "ftp"],
+        endpointLogReads: true,
       },
     };
   }
@@ -164,6 +175,26 @@ async function main(): Promise<void> {
             {
               deviceTitle: params.deviceTitle,
               targetIp: params.targetIp,
+            },
+          );
+        }
+        return result;
+      }
+      case "endpoint_open_window": {
+        await requireEndpointGuiBridge(runtimeObserver);
+        const params = endpointOpenWindowParamsSchema.parse(request.params);
+        const result = await runEndpointOpenWindowWorker(serviceRoot, params);
+        if (result.status !== "ok") {
+          throw new AppError(
+            "ENDPOINT_WINDOW_OPEN_FAILED",
+            result.message || "The endpoint window could not be opened and verified.",
+            {
+              deviceTitle: params.deviceTitle,
+              phaseStatus: result.status,
+              opened: result.opened,
+              alreadyOpen: result.alreadyOpen,
+              method: result.method,
+              diagnostics: result.diagnostics,
             },
           );
         }
@@ -299,6 +330,165 @@ async function main(): Promise<void> {
         }
         return result;
       }
+      case "endpoint_server_service": {
+        await requireEndpointGuiBridge(runtimeObserver);
+        const params = endpointServerServiceParamsSchema.parse(request.params);
+        const result = await runEndpointServiceWorker(serviceRoot, {
+          action: "endpoint_server_service",
+          params,
+        });
+        if (result.action !== "server_service") {
+          throw new AppError(
+            "ENDPOINT_SERVICE_FAILED",
+            "The endpoint service worker returned a mismatched action.",
+          );
+        }
+        if (result.status === "window_not_found") {
+          throw new AppError(
+            "ENDPOINT_WINDOW_NOT_FOUND",
+            "No open eNSP Server window matched the exact device title. Open the exact device window manually in the eNSP topology first; the self-drawn canvas is not targeted with coordinates.",
+            {
+              deviceTitle: params.deviceTitle,
+              endpointRole: params.endpointRole,
+            },
+          );
+        }
+        if (result.status === "gui_unsupported") {
+          throw new AppError(
+            "ENDPOINT_GUI_UNSUPPORTED",
+            "The Server window lacks the verified service tab or start/stop controls.",
+            {
+              deviceTitle: params.deviceTitle,
+              service: params.service,
+              requestedAction: params.action,
+              controls: result.controls,
+              message: result.message,
+            },
+          );
+        }
+        if (result.status !== "ok") {
+          throw new AppError(
+            "ENDPOINT_SERVICE_FAILED",
+            result.message || "The Server service state could not be verified.",
+            {
+              deviceTitle: params.deviceTitle,
+              service: params.service,
+              requestedAction: params.action,
+              controls: result.controls,
+              beforeState: result.beforeState,
+              afterState: result.afterState,
+              invoked: result.invoked,
+              changed: result.changed,
+            },
+          );
+        }
+        return result;
+      }
+      case "endpoint_client_request": {
+        await requireEndpointGuiBridge(runtimeObserver);
+        const params = endpointClientRequestParamsSchema.parse(request.params);
+        const result = await runEndpointServiceWorker(serviceRoot, {
+          action: "endpoint_client_request",
+          params,
+        });
+        if (result.action !== "client_request") {
+          throw new AppError(
+            "ENDPOINT_REQUEST_FAILED",
+            "The endpoint service worker returned a mismatched action.",
+          );
+        }
+        if (result.status === "window_not_found") {
+          throw new AppError(
+            "ENDPOINT_WINDOW_NOT_FOUND",
+            "No open eNSP Client window matched the exact device title. Open the exact device window manually in the eNSP topology first; the self-drawn canvas is not targeted with coordinates.",
+            {
+              deviceTitle: params.deviceTitle,
+              endpointRole: params.endpointRole,
+              protocol: params.protocol,
+            },
+          );
+        }
+        if (result.status === "gui_unsupported") {
+          throw new AppError(
+            "ENDPOINT_GUI_UNSUPPORTED",
+            "The Client window lacks the verified application tab or request controls.",
+            {
+              deviceTitle: params.deviceTitle,
+              protocol: params.protocol,
+              requestAction: result.requestAction,
+              controls: result.controls,
+              message: result.message,
+              credentials: result.credentials,
+            },
+          );
+        }
+        if (result.status !== "ok") {
+          throw new AppError(
+            "ENDPOINT_REQUEST_FAILED",
+            result.message || "The Client request did not produce verified output.",
+            {
+              deviceTitle: params.deviceTitle,
+              protocol: params.protocol,
+              requestAction: result.requestAction,
+              controls: result.controls,
+              output: result.output,
+              outputLineCount: result.outputLineCount,
+              changed: result.changed,
+              credentials: result.credentials,
+            },
+          );
+        }
+        return result;
+      }
+      case "endpoint_read_logs": {
+        await requireEndpointGuiBridge(runtimeObserver);
+        const params = endpointReadLogsParamsSchema.parse(request.params);
+        const result = await runEndpointServiceWorker(serviceRoot, {
+          action: "endpoint_read_logs",
+          params,
+        });
+        if (result.action !== "read_logs") {
+          throw new AppError(
+            "ENDPOINT_LOG_FAILED",
+            "The endpoint service worker returned a mismatched action.",
+          );
+        }
+        if (result.status === "window_not_found") {
+          throw new AppError(
+            "ENDPOINT_WINDOW_NOT_FOUND",
+            "No open eNSP endpoint window matched the exact device title. Open the exact device window manually in the eNSP topology first; the self-drawn canvas is not targeted with coordinates.",
+            {
+              deviceTitle: params.deviceTitle,
+              endpointRole: params.endpointRole,
+            },
+          );
+        }
+        if (result.status === "gui_unsupported") {
+          throw new AppError(
+            "ENDPOINT_GUI_UNSUPPORTED",
+            "The endpoint window lacks a verified readable log or client output area.",
+            {
+              deviceTitle: params.deviceTitle,
+              endpointRole: params.endpointRole,
+              controls: result.controls,
+              message: result.message,
+            },
+          );
+        }
+        if (result.status !== "ok") {
+          throw new AppError(
+            "ENDPOINT_LOG_FAILED",
+            result.message || "The endpoint log read failed.",
+            {
+              deviceTitle: params.deviceTitle,
+              endpointRole: params.endpointRole,
+              collectionSource: result.collectionSource,
+              controls: result.controls,
+            },
+          );
+        }
+        return result;
+      }
       case "shutdown": {
         await lifecycle.shutdown();
         setTimeout(() => {
@@ -385,28 +575,37 @@ async function main(): Promise<void> {
           clearTimeout(timer);
           if (
             parsed.action === "endpoint_ping" ||
+            parsed.action === "endpoint_open_window" ||
             parsed.action === "endpoint_inspect" ||
             parsed.action === "endpoint_configure_ipv4" ||
-            parsed.action === "endpoint_connect_wlan"
+            parsed.action === "endpoint_connect_wlan" ||
+            parsed.action === "endpoint_server_service" ||
+            parsed.action === "endpoint_client_request" ||
+            parsed.action === "endpoint_read_logs"
           ) {
             const requestedTimeout = Number(
               (parsed.params as { timeoutMs?: unknown }).timeoutMs,
             );
+            const writableEndpointAction =
+              parsed.action === "endpoint_configure_ipv4" ||
+              parsed.action === "endpoint_connect_wlan" ||
+              parsed.action === "endpoint_server_service" ||
+              parsed.action === "endpoint_client_request";
             const minimum =
-              parsed.action === "endpoint_configure_ipv4" ||
-              parsed.action === "endpoint_connect_wlan"
-                ? 5_000
-                : 3_000;
+              writableEndpointAction ? 5_000 : 3_000;
             const maximum =
-              parsed.action === "endpoint_configure_ipv4" ||
-              parsed.action === "endpoint_connect_wlan"
-                ? 60_000
-                : 30_000;
+              writableEndpointAction ? 60_000 : 30_000;
             const fallback =
-              parsed.action === "endpoint_configure_ipv4" ||
-              parsed.action === "endpoint_connect_wlan"
-                ? 30_000
-                : 15_000;
+              parsed.action === "endpoint_configure_ipv4"
+                ? 20_000
+                : parsed.action === "endpoint_connect_wlan"
+                  ? 30_000
+                  : parsed.action === "endpoint_open_window"
+                    ? 15_000
+                  : parsed.action === "endpoint_server_service" ||
+                      parsed.action === "endpoint_client_request"
+                  ? 20_000
+                  : 15_000;
             const endpointTimeout =
               Number.isSafeInteger(requestedTimeout) &&
               requestedTimeout >= minimum &&

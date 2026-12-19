@@ -1,4 +1,14 @@
+param(
+    [Parameter(Mandatory = $true)]
+    [ValidateSet('endpoint_inspect', 'endpoint_configure_ipv4', 'endpoint_connect_wlan')]
+    [string]$Action
+)
+
 $ErrorActionPreference = 'Stop'
+try {
+    [Console]::InputEncoding = [Text.UTF8Encoding]::new($false)
+} catch {
+}
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $OutputEncoding = [Console]::OutputEncoding
 Add-Type -AssemblyName UIAutomationClient
@@ -48,6 +58,23 @@ $result = New-EndpointResult
 $startedAt = [DateTime]::UtcNow
 $secret = ''
 
+function Read-WorkerPayload {
+    $encoded = [Console]::In.ReadToEnd()
+    if ([string]::IsNullOrWhiteSpace($encoded)) {
+        throw 'Endpoint control input is empty.'
+    }
+    try {
+        $bytes = [Convert]::FromBase64String($encoded.Trim())
+        $json = [Text.Encoding]::UTF8.GetString($bytes)
+    } catch {
+        throw 'Endpoint control input is not valid Base64-UTF8.'
+    }
+    if ([string]::IsNullOrWhiteSpace($json)) {
+        throw 'Endpoint control input is empty.'
+    }
+    return $json
+}
+
 function ConvertTo-SafeText {
     param([object]$Value)
     $text = if ($null -eq $Value) { '' } else { [string]$Value }
@@ -63,24 +90,27 @@ function Write-EndpointResult {
     $result | ConvertTo-Json -Compress -Depth 8
 }
 
+if ($Action -ceq 'endpoint_inspect') {
+    $result.action = 'inspect'
+} elseif ($Action -ceq 'endpoint_configure_ipv4') {
+    $result.action = 'configure_ipv4'
+} elseif ($Action -ceq 'endpoint_connect_wlan') {
+    $result.action = 'connect_wlan'
+} else {
+    throw 'Unsupported endpoint control action.'
+}
+
 try {
-    $inputText = [Console]::In.ReadToEnd()
-    if ([string]::IsNullOrWhiteSpace($inputText)) {
-        throw 'Endpoint control input is empty.'
-    }
+    $inputText = Read-WorkerPayload
     $request = $inputText | ConvertFrom-Json
     $actionName = [string]$request.action
     $params = $request.params
-    if ($actionName -eq 'endpoint_inspect') {
-        $result.action = 'inspect'
-    } elseif ($actionName -eq 'endpoint_configure_ipv4') {
-        $result.action = 'configure_ipv4'
-    } elseif ($actionName -eq 'endpoint_connect_wlan') {
-        $result.action = 'connect_wlan'
+    if ($actionName -cne $Action) {
+        throw 'Endpoint control action mismatch.'
+    }
+    if ($Action -ceq 'endpoint_connect_wlan') {
         $secret = [string]$params.password
         $result.credentials = [ordered]@{ password = '[REDACTED]' }
-    } else {
-        throw 'Unsupported endpoint control action.'
     }
 
     $deviceTitle = [string]$params.deviceTitle

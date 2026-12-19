@@ -20,6 +20,7 @@ export interface HelperClient {
 
 const ENDPOINT_HELPER_ERROR_CODES = new Set<ErrorCode>([
   "ENDPOINT_WINDOW_NOT_FOUND",
+  "ENDPOINT_WINDOW_OPEN_FAILED",
   "ENDPOINT_CONSOLE_UNSUPPORTED",
   "ENDPOINT_GUI_UNSUPPORTED",
   "ENDPOINT_INSPECT_FAILED",
@@ -28,6 +29,9 @@ const ENDPOINT_HELPER_ERROR_CODES = new Set<ErrorCode>([
   "ENDPOINT_IPV4_FAILED",
   "ENDPOINT_WLAN_UNSUPPORTED",
   "ENDPOINT_WLAN_FAILED",
+  "ENDPOINT_SERVICE_FAILED",
+  "ENDPOINT_REQUEST_FAILED",
+  "ENDPOINT_LOG_FAILED",
 ]);
 
 export function helperCallTimeoutMs(
@@ -41,6 +45,13 @@ export function helperCallTimeoutMs(
         ? requested
         : 15_000;
     return timeoutMs + 5_000;
+  }
+  if (action === "endpoint_open_window") {
+    const timeoutMs =
+      Number.isSafeInteger(requested) && requested >= 3_000 && requested <= 30_000
+        ? requested
+        : 15_000;
+    return timeoutMs + 20_000;
   }
   if (action === "endpoint_inspect") {
     const timeoutMs =
@@ -58,6 +69,23 @@ export function helperCallTimeoutMs(
         ? requested
         : 30_000;
     return timeoutMs + 15_000;
+  }
+  if (
+    action === "endpoint_server_service" ||
+    action === "endpoint_client_request"
+  ) {
+    const timeoutMs =
+      Number.isSafeInteger(requested) && requested >= 5_000 && requested <= 60_000
+        ? requested
+        : 20_000;
+    return timeoutMs + 15_000;
+  }
+  if (action === "endpoint_read_logs") {
+    const timeoutMs =
+      Number.isSafeInteger(requested) && requested >= 3_000 && requested <= 30_000
+        ? requested
+        : 15_000;
+    return timeoutMs + 10_000;
   }
   return 10_000;
 }

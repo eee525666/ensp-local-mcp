@@ -47,10 +47,12 @@ software, configurations, data, and third-party rights.
 
 ## 能力总览
 
-当前公开 **18 个 MCP 工具**、**17 个只读设备视图**和 **19 类网络设备受控写入**。
-其中包含 3 个 PC/Server/Client/STA 端点 GUI 工具。
+当前公开 **21 个 MCP 工具**、**17 个只读设备视图**和 **19 类网络设备受控写入**。
+其中包含 7 个通过高权限 helper 访问 PC/Server/Client/STA 窗口的端点工具；目标
+窗口尚未打开时，这些工具默认使用拓扑中的 `cx` / `cy` 坐标，经高权限 helper
+受控唤起并重新校验精确窗口标题。
 
-### 18 个工具
+### 21 个工具
 
 | 工具 | 类型 | 说明 |
 | --- | --- | --- |
@@ -61,10 +63,13 @@ software, configurations, data, and third-party rights.
 | `get_runtime` | 只读 | 观察 eNSP、设备进程、声明控制台端口和交互桌面 |
 | `inspect_device` | 只读 | 执行固定白名单诊断视图 |
 | `ping_device` | 只读 | 在声明控制台执行固定 ping 模板；单包等待与整体命令超时分别控制 |
-| `ping_endpoint` | 只读 | 通过高权限 helper 对已打开的 eNSP PC/Server/Client 虚拟终端执行固定 ping |
-| `inspect_endpoint` | 端点只读 | 读取已打开 PC/Server/Client/STA 的结构化 IPv4、MAC、DHCP 与可验证 WLAN 状态 |
-| `configure_endpoint_ipv4` | 端点配置 | 对已打开 PC/STA 受控切换 DHCP 或静态 IPv4，执行回读并在失败时尝试回滚 |
-| `connect_sta_wlan` | 端点配置 | 对已打开 STA 选择精确 SSID 并连接；WPA2 口令全程不返回、不记录 |
+| `ping_endpoint` | 只读 | 通过高权限 helper 对 eNSP PC/Server/Client 虚拟终端执行固定 ping；缺窗时默认受控唤起 |
+| `inspect_endpoint` | 端点只读 | 读取 PC/Server/Client/STA 的结构化 IPv4、MAC、DHCP 与可验证 WLAN 状态；缺窗时默认受控唤起 |
+| `configure_endpoint_ipv4` | 端点配置 | 对 PC/STA 受控切换 DHCP 或静态 IPv4，执行回读并在失败时尝试回滚；缺窗时默认受控唤起 |
+| `connect_sta_wlan` | 端点配置 | 对 STA 选择精确 SSID 并连接；WPA2 口令全程不返回、不记录；缺窗时默认受控唤起 |
+| `control_server_service` | 端点服务控制 | 对 Server 的 HTTP/FTP 服务执行受控启动或停止，并回读目标状态；缺窗时默认受控唤起 |
+| `run_client_request` | 端点请求 | 对 Client 发起结构化 HTTP 或 FTP `login` / `list` / `get` 请求并回读输出；缺窗时默认受控唤起 |
+| `read_endpoint_logs` | 端点只读 | 读取 Server 日志页签或 Client 输出区，限制行数并脱敏常见凭据字段；缺窗时默认受控唤起 |
 | `save_device_config` | 配置持久化 | 对 S 系列、AR/Router 或 AC 执行带忙退避的受控保存，并返回前后 save-status 摘要 |
 | `verify_console_mapping` | 只读 | 按声明端口和唯一 system MAC 核验控制台归属 |
 | `open_lab` | 生命周期 | 通过高权限辅助进程打开注册拓扑 |
@@ -82,7 +87,8 @@ software, configurations, data, and third-party rights.
 `switchport`、`configuration`、`save_status`。
 
 `ping_endpoint` 只接受拓扑中 `consolePort === null` 的 `PC`、`Server` 或
-`Client` 终端，并要求对应设备窗口已经在 eNSP 中打开。helper 只匹配
+`Client` 终端。所有端点工具均支持可选 `autoOpenWindow`，默认 `true`；设为
+`false` 可保持“仅操作已打开窗口”的旧行为。helper 只匹配
 `eNSP_Client` / `eNSP_PCServer` 进程所属、标题与拓扑设备名完全相同的顶层窗口，
 兼容 `RichEdit20A`、`RichEdit20W` 与 `RICHEDIT50W` 命令行控件，并通过逐字符
 `WM_CHAR` 发送内部拼接的原生 `ping <targetIp>` 命令；不接受任意命令字符串或
@@ -114,6 +120,62 @@ Windows 风格的 `-n` 参数。`count` 字段保留用于兼容既有 Schema，
   observer session 和 GUI Bridge 能力。修改 helper 代码后必须重启管理员 helper，
   旧进程不会加载新动作。
 
+阶段 26 的 Server/Client 受控应用桥接进一步遵守以下边界：
+
+- `control_server_service` 只接受严格 `Server` 型号，并要求项目同时开启
+  `liveRead`、`processObservation` 与 `configuration`。每次请求重新枚举
+  `eNSP_Client` / `eNSP_PCServer` 中标题完全一致的顶层窗口；隐藏或最小化窗口仅用
+  `ShowWindow` 恢复。worker 通过 `SelectionItemPattern` 或只传数字索引的
+  `TCM_SETCURSEL` 选择 HTTP/FTP 页签，通过 `InvokePattern` 或 `BM_CLICK` 操作固定的
+  Start/Stop 控件，只有读到目标服务状态才报告成功；控件缺失或状态无法证实会返回
+  `ENDPOINT_GUI_UNSUPPORTED` 或 `ENDPOINT_SERVICE_FAILED`。
+- `run_client_request` 只接受严格 `Client` 型号，并要求项目开启
+  `liveRead`、`processObservation` 与 `configuration`。HTTP 只接受
+  `http://` 绝对 URL，或由 `host` 与可选 `port` 搭配的绝对路径；FTP 只接受固定的
+  `login`、`list`、`get` 动作，`get` 必须给出 `remotePath`。worker 通过
+  `ValuePattern` / `WM_SETTEXT` 写入已确认的带标签控件，通过
+  `InvokePattern` / `BM_CLICK` 触发固定按钮，并按实际输出增量与成功/失败标记判断
+  结果；无法稳定识别控件或回显时明确失败。
+- FTP 口令只出现在已完成本地认证的 helper 请求与 worker stdin 中。worker 结果中的
+  `credentials.password` 固定为 `[REDACTED]`，JSON 序列化前还会对全部字符串递归替换
+  实际口令。`read_endpoint_logs` 仅接受 `Server` 或 `Client`，不要求写能力，返回最近
+  200 条非空行，并对 `password`、`passwd`、`pwd`、`secret`、`token`、
+  `Authorization: Basic/Bearer` 与 FTP URL 用户信息进行脱敏。
+- Node 向 PowerShell 5.1 worker 传入的控制 JSON 统一编码为纯 ASCII Base64-UTF8，
+  worker 用显式 UTF-8 无 BOM 解码并校验 payload 的 action 与 `-Action` 参数完全一致。
+  三个 worker 入口都用 `ValidateSet` 和独立 action 参数在解析前确定结果契约；未知、
+  错配或解析失败不会回退到其他动作结构。`ping_endpoint` 继续用 Unicode 环境变量传递
+  精确标题与目标参数，且不再写入未使用的 stdin JSON。
+- 新增 `scripts/endpoint-services.ps1` 保持 100% ASCII、UTF-8 无 BOM 与 CRLF；
+  不包含 `SetCursorPos`、`mouse_event`、`SendInput`、`Invoke-Expression`、
+  `Start-Process`、任意 CLI 透传、跨进程控件指针或脆弱绝对屏幕坐标。操作只使用
+  UIAutomation Pattern、`BM_CLICK`、`WM_SETTEXT`、`TCM_SETCURSEL` 和固定控件的
+  `ShowWindow`。升级到包含阶段 26 的源码后必须重启管理员 helper，旧进程仍只注册
+  先前动作。
+
+阶段 27 的终端自动唤起与 helper 自启遵守以下边界：
+
+- `get_topology` / `get_device` 的设备对象新增 `canvasPosition: { x, y } | null`，
+  由 `.topo` 中成对的 `cx` / `cy` 严格解析；缺失时保持 `null`，只有一侧存在或数值
+  非有限时返回 `TOPOLOGY_INVALID`。
+- 7 个端点工具都提供 `autoOpenWindow: boolean`，默认 `true`。缺窗时先重新枚举
+  精确标题窗口；已存在则只做受控恢复。若主窗口暴露同名且可调用的
+  UIAutomation `InvokePattern` 控件，优先在无坐标路径打开。否则才会使用拓扑坐标
+  和已验证的画布区域：先投递后台 `WM_LBUTTONDBLCLK`；仍无精确窗口时，只有确认
+  eNSP 主窗口在前台、DPI 换算后的点位于主窗口与画布范围内，才执行短时精准双击并
+  恢复原光标位置。
+- 每种方式之后都重新枚举并轮询标题完全相等的目标窗口；只有成功命中后才重试原端点
+  动作。未命中返回结构化 `ENDPOINT_WINDOW_OPEN_FAILED`，不会继续执行设备操作。
+  若唤起后出现新的、标题不等于目标的可见 eNSP 窗口，立即停止后续兜底并返回失败，
+  不会对错误标题窗口继续操作。
+  `autoOpenWindow: false` 时不尝试打开窗口，继续返回 `ENDPOINT_WINDOW_NOT_FOUND`。
+- 原有 `endpoint-control.ps1`、`endpoint-services.ps1` 与 `endpoint-ping.ps1`
+  继续不包含鼠标坐标点击；坐标兜底仅隔离在 `endpoint_open_window` 对应的
+  `scripts/endpoint-open-window.ps1`。该脚本保持纯 ASCII、PowerShell 5.1 兼容、
+  无任意命令字符串和跨请求 HWND 缓存。
+- `health.guiBridge` 新增 `automaticWindowOpen` 与
+  `exactTitleWindowVerification`。新增 helper 动作后仍须重启管理员 helper。
+
 helper 升级流程：
 
 ```powershell
@@ -122,6 +184,19 @@ npm run helper:stop
 npm run helper:start
 npm run helper:ping
 ```
+
+若希望当前用户登录 Windows 后免反复 UAC 自动常驻 helper，可执行一次：
+
+```powershell
+npm run helper:install-autostart
+npm run helper:autostart-status
+```
+
+`helper:install-autostart` 会为当前用户注册登录触发的最高权限计划任务；仅首次安装
+需要确认一次 UAC，主机路径在安装时从仓库目录与当前 Node 可执行文件动态解析，不写入
+源码。`npm run helper:uninstall-autostart` 删除该计划任务，
+`npm run helper:autostart-status` 是只读状态查询。若不需要开机自启，也可以直接双击
+`scripts/start-helper.cmd` 启动管理员 helper。
 
 其中：
 
@@ -133,8 +208,9 @@ npm run helper:ping
   聚合；
 - WLAN 视图只允许 AC 型号；交换机或路由器不支持命令时返回 `VIEW_UNSUPPORTED`。
 - `nat` 合并 `display nat outbound` 与 `display nat server` 的结构化条目；
-  `acl` 返回 ACL 编号、类型、规则数与规则列表；两者都兼容空表与 `Info` 提示，
-  真实 CLI 错误保持 `VIEW_UNSUPPORTED`。
+  `acl` 同时解析 `display acl all` 的 Basic/Advanced 块，返回 ACL 编号、类型、
+  声明的规则数以及每条规则的协议、源/目的地址、ICMP 类型与 TCP/UDP 目的端口；
+  两者都兼容空表与 `Info` 提示，真实 CLI 错误保持 `VIEW_UNSUPPORTED`。
 - `switchport` 面向 S 系列和 AC 设备，合并 `display port vlan` 与接口配置块，
   返回 `linkType`、`pvid`、`allowVlans`、`tagged` 与 `untagged`，并与 Access/Trunk
   写前预检使用同一套接口状态语义。
@@ -164,8 +240,13 @@ npm run helper:ping
 | `configure_ospf_area_auth` | S 系列、AR 系列 | 设置/删除 OSPF 区域认证 |
 | `configure_nat_outbound` | AR 系列 | 配置 Easy IP 或 address-group NAT 出向绑定 |
 | `configure_nat_server` | AR 系列 | 增删精确的 TCP/UDP NAT Server 映射 |
-| `configure_acl_rule` | S 系列、AR 系列 | 配置固定的基本/高级 IPv4 ACL 规则 |
+| `configure_acl_rule` | S 系列、AR 系列 | 配置固定的基本/高级 IPv4 ACL 规则；TCP/UDP 支持精确 `destinationPort` |
 | `configure_interface_traffic_filter` | AR2220 | 在路由器接口绑定/解绑 inbound/outbound traffic-filter |
+
+`configure_acl_rule` 的高级 ACL 支持可选 `destinationPort`（1..65535，仅限 TCP/UDP）。
+回读会把 AR2220 的常见知名端口名（如 `www`/`http`、`ftp`/`ftp-data`、`telnet`、
+`dns` 等）归一化为数字，并把 `/32` 主机通配符 `0` 与 `0.0.0.0` 视为等价，用于
+running/startup 回读与幂等匹配；计划、删除与回滚仍使用固定命令模板。
 
 所有写入只接受固定字段和固定命令模板。工具不会接受任意 CLI 字符串，也不会把
 Access、Hybrid、Trunk 模式静默互转。
@@ -222,6 +303,11 @@ npm test
 
 `npm test` 完全使用仓库内 `test/fixtures/`，不依赖仓库父目录、个人实验目录或本机
 `config/labs.json`。当前离线测试套件全部自包含。
+
+需要端点 GUI、生命周期或受控保存能力时，再执行 `npm run helper:start` 启动管理员
+helper；需要登录后自动常驻时运行 `npm run helper:install-autostart`。不想开机自启
+也可直接双击 `scripts/start-helper.cmd`。若 eNSP 主窗口已打开拓扑但目标终端窗口未
+打开，端点工具默认会尝试受控唤起；可在单次调用中传 `autoOpenWindow: false` 禁用。
 
 ### 3. 接入 MCP 客户端
 
@@ -333,6 +419,9 @@ SHA-256 不一致、源文件缺失或无法读取时，拓扑读取会失败并
 - 设备与 eNSP CLI 不是数据库事务系统，最终状态以双态回读为准；
 - 设备特定 `save` 提示可能随 VRP 版本变化，新版本需先做隔离实机验收；
 - 控制台端口漂移、设备身份和实验身份不能由单一信号完全证明；
+- 自动唤起终端窗口依赖 `.topo` 中存在有效的 `cx` / `cy` 坐标，并要求目标节点位于
+  当前可见画布内；坐标缺失或不支持 UIAutomation/画布消息时，仍需人工打开精确标题
+  终端窗口；
 - 实机验收脚本会临时创建 RFC 2544 测试资源，并在 `finally` 中清理；生产项目应始终
   保持只读。
 

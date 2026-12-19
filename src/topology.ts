@@ -19,11 +19,17 @@ export interface PortGroup {
   count: number;
 }
 
+export interface CanvasPosition {
+  x: number;
+  y: number;
+}
+
 export interface TopologyDevice {
   id: string;
   name: string;
   model: string;
   consolePort: number | null;
+  canvasPosition: CanvasPosition | null;
   settings: string;
   systemMac: string | null;
   portGroups: PortGroup[];
@@ -178,6 +184,48 @@ function nonNegativeInteger(value: string | null | undefined, context: string): 
   return parsed;
 }
 
+function optionalFiniteNumber(
+  value: string | null | undefined,
+  context: string,
+): number | null {
+  const trimmed = value?.trim() ?? "";
+  if (!trimmed) {
+    return null;
+  }
+  if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(trimmed)) {
+    throw new AppError(
+      "TOPOLOGY_INVALID",
+      `${context} must be a finite decimal number.`,
+    );
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed)) {
+    throw new AppError(
+      "TOPOLOGY_INVALID",
+      `${context} must be a finite decimal number.`,
+    );
+  }
+  return parsed;
+}
+
+function parseCanvasPosition(
+  element: Element,
+  context: string,
+): CanvasPosition | null {
+  const x = optionalFiniteNumber(element.getAttribute("cx"), `${context}/cx`);
+  const y = optionalFiniteNumber(element.getAttribute("cy"), `${context}/cy`);
+  if (x === null && y === null) {
+    return null;
+  }
+  if (x === null || y === null) {
+    throw new AppError(
+      "TOPOLOGY_INVALID",
+      `${context} must provide both cx and cy canvas coordinates.`,
+    );
+  }
+  return { x, y };
+}
+
 function parseDevice(element: Element, index: number): TopologyDevice {
   const context = `devices/dev[${index}]`;
   const id = requiredAttribute(element, "id", context);
@@ -205,6 +253,7 @@ function parseDevice(element: Element, index: number): TopologyDevice {
     name,
     model,
     consolePort: consolePort === 0 ? null : consolePort,
+    canvasPosition: parseCanvasPosition(element, context),
     settings: element.getAttribute("settings") ?? "",
     systemMac: element.getAttribute("system_mac")?.trim() || null,
     portGroups,

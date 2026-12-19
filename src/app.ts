@@ -15,10 +15,14 @@ import {
 } from "./configuration-snapshot.js";
 import { AppError, asAppError } from "./errors.js";
 import {
+  endpointClientRequestWorkerResultSchema,
   endpointControlWorkerResultSchema,
+  endpointLogsWorkerResultSchema,
   endpointPingWorkerResultSchema,
+  endpointServerServiceWorkerResultSchema,
   parseEndpointPingOutput,
 } from "./endpoint.js";
+import { endpointOpenWindowWorkerResultSchema } from "./endpoint-window.js";
 import {
   ipv4Network,
   ipv4PrefixFromMask,
@@ -29,7 +33,7 @@ import {
 } from "./ipv4.js";
 import type { HelperClient } from "./helper-client.js";
 import { NamedPipeHelperClient } from "./helper-client.js";
-import { helperVersion } from "./helper-protocol.js";
+import { helperVersion, type HelperAction } from "./helper-protocol.js";
 import { inspectLabPaths } from "./lab-paths.js";
 import type {
   ConsoleInspector,
@@ -201,6 +205,7 @@ const pingEndpointInput = z
     targetIp: z.string(),
     count: z.number().int().min(1).max(5).default(4),
     timeoutMs: z.number().int().min(3_000).max(30_000).default(15_000),
+    autoOpenWindow: z.boolean().default(true),
   })
   .strict()
   .superRefine((value, context) => {
@@ -218,6 +223,7 @@ const inspectEndpointInput = z
     labId: z.string().min(1),
     device: z.string().min(1),
     timeoutMs: z.number().int().min(3_000).max(30_000).default(15_000),
+    autoOpenWindow: z.boolean().default(true),
   })
   .strict();
 const configureEndpointIpv4Input = z
@@ -231,6 +237,7 @@ const configureEndpointIpv4Input = z
     dns1: z.string().optional(),
     dns2: z.string().optional(),
     timeoutMs: z.number().int().min(5_000).max(60_000).default(20_000),
+    autoOpenWindow: z.boolean().default(true),
   })
   .strict()
   .superRefine((value, context) => {
@@ -328,6 +335,7 @@ const connectStaWlanInput = z
     securityMode: z.enum(["open", "wpa2-psk"]),
     password: z.string().min(8).max(63).optional(),
     timeoutMs: z.number().int().min(5_000).max(60_000).default(30_000),
+    autoOpenWindow: z.boolean().default(true),
   })
   .strict()
   .superRefine((value, context) => {
@@ -346,6 +354,171 @@ const connectStaWlanInput = z
       });
     }
   });
+const controlServerServiceInput = z
+  .object({
+    labId: z.string().min(1),
+    device: z.string().min(1),
+    service: z.enum(["http", "ftp"]),
+    action: z.enum(["start", "stop"]),
+    timeoutMs: z.number().int().min(5_000).max(60_000).default(20_000),
+    autoOpenWindow: z.boolean().default(true),
+  })
+  .strict();
+const endpointHostInput = z
+  .string()
+  .trim()
+  .min(1)
+  .max(253)
+  .regex(/^[A-Za-z0-9.-]+$/, "host must contain only letters, digits, dots, and hyphens")
+  .refine(
+    (host) =>
+      !host.startsWith(".") &&
+      !host.endsWith(".") &&
+      !host.includes("..") &&
+      !host
+        .split(".")
+        .some((label) => label === "" || label.startsWith("-") || label.endsWith("-")),
+    "host must be a dotted hostname or IPv4 address",
+  );
+const endpointUrlInput = z
+  .string()
+  .trim()
+  .min(1)
+  .max(2_048)
+  .regex(
+    /^[^\s\u0000-\u001F\u007F]+$/,
+    "url must not contain whitespace or control characters",
+  )
+  .refine(
+    (value) => /^http:\/\//i.test(value) || value.startsWith("/"),
+    "url must be an http:// URL or an absolute path beginning with /",
+  );
+const endpointTextInput = z
+  .string()
+  .trim()
+  .min(1)
+  .max(1_024)
+  .regex(/^[^\u0000-\u001F\u007F]+$/, "must not contain control characters");
+const endpointPasswordInput = z
+  .string()
+  .min(1)
+  .max(128)
+  .regex(/^[^\u0000-\u001F\u007F]+$/, "password must not contain control characters");
+const runClientRequestInput = z
+  .object({
+    labId: z.string().min(1),
+    device: z.string().min(1),
+    protocol: z.enum(["http", "ftp"]),
+    url: endpointUrlInput.optional(),
+    host: endpointHostInput.optional(),
+    port: z.number().int().min(1).max(65_535).optional(),
+    action: z.enum(["login", "list", "get"]).optional(),
+    username: endpointTextInput.optional(),
+    password: endpointPasswordInput.optional(),
+    remotePath: endpointTextInput.optional(),
+    timeoutMs: z.number().int().min(5_000).max(60_000).default(20_000),
+    autoOpenWindow: z.boolean().default(true),
+  })
+  .strict()
+  .superRefine((value, context) => {
+    if (value.protocol === "http") {
+      if (value.url === undefined) {
+        context.addIssue({
+          code: "custom",
+          path: ["url"],
+          message: "url is required for HTTP requests.",
+        });
+      } else if (/^http:\/\//i.test(value.url)) {
+        let parsed: URL | null = null;
+        try {
+          parsed = new URL(value.url);
+        } catch {
+          parsed = null;
+        }
+        if (
+          parsed === null ||
+          parsed.protocol !== "http:" ||
+          parsed.hostname.length === 0 ||
+          parsed.username.length > 0 ||
+          parsed.password.length > 0
+        ) {
+          context.addIssue({
+            code: "custom",
+            path: ["url"],
+            message: "url must be a valid http:// URL without embedded credentials.",
+          });
+        }
+        if (value.host !== undefined || value.port !== undefined) {
+          context.addIssue({
+            code: "custom",
+            path: ["host"],
+            message: "host and port must be omitted when url is an absolute HTTP URL.",
+          });
+        }
+      } else if (value.host === undefined) {
+        context.addIssue({
+          code: "custom",
+          path: ["host"],
+          message: "host is required when url is an absolute path.",
+        });
+      }
+      for (const field of ["action", "username", "password", "remotePath"] as const) {
+        if (value[field] !== undefined) {
+          context.addIssue({
+            code: "custom",
+            path: [field],
+            message: `${field} must be omitted for HTTP requests.`,
+          });
+        }
+      }
+      return;
+    }
+    for (const field of ["username", "password", "action"] as const) {
+      if (value[field] === undefined) {
+        context.addIssue({
+          code: "custom",
+          path: [field],
+          message: `${field} is required for FTP requests.`,
+        });
+      }
+    }
+    if (value.host === undefined) {
+      context.addIssue({
+        code: "custom",
+        path: ["host"],
+        message: "host is required for FTP requests.",
+      });
+    }
+    if (value.action !== undefined && value.action !== "get" && value.remotePath !== undefined) {
+      context.addIssue({
+        code: "custom",
+        path: ["remotePath"],
+        message: "remotePath is only valid for FTP action=get.",
+      });
+    }
+    if (value.action === "get" && value.remotePath === undefined) {
+      context.addIssue({
+        code: "custom",
+        path: ["remotePath"],
+        message: "remotePath is required for FTP action=get.",
+      });
+    }
+    if (value.url !== undefined) {
+      context.addIssue({
+        code: "custom",
+        path: ["url"],
+        message: "url must be omitted for FTP requests.",
+      });
+    }
+  });
+const readEndpointLogsInput = z
+  .object({
+    labId: z.string().min(1),
+    device: z.string().min(1),
+    timeoutMs: z.number().int().min(3_000).max(30_000).default(15_000),
+    autoOpenWindow: z.boolean().default(true),
+  })
+  .strict();
 const saveDeviceConfigInput = z
   .object({
     labId: z.string().min(1),
@@ -393,12 +566,34 @@ const aclAddressInput = z.discriminatedUnion("type", [
 ]);
 const CONSOLE_ENDPOINT_MODEL_PATTERN = /^(?:PC|Server|Client)$/i;
 const ENDPOINT_MODEL_PATTERN = /^(?:PC|Server|Client|STA)$/i;
+type EndpointModel = "PC" | "Server" | "Client" | "STA";
+
+function endpointModelFor(model: string): EndpointModel | null {
+  if (/^STA$/i.test(model)) {
+    return "STA";
+  }
+  if (/^PC$/i.test(model)) {
+    return "PC";
+  }
+  if (/^Server$/i.test(model)) {
+    return "Server";
+  }
+  if (/^Client$/i.test(model)) {
+    return "Client";
+  }
+  return null;
+}
 
 function endpointKindForModel(model: string): "pc" | "sta" | null {
-  if (/^STA$/i.test(model)) {
+  const endpointModel = endpointModelFor(model);
+  if (endpointModel === "STA") {
     return "sta";
   }
-  if (/^(?:PC|Server|Client)$/i.test(model)) {
+  if (
+    endpointModel === "PC" ||
+    endpointModel === "Server" ||
+    endpointModel === "Client"
+  ) {
     return "pc";
   }
   return null;
@@ -1203,6 +1398,13 @@ const planChangeInput = z
                 ])
                 .nullable()
                 .default(null),
+              destinationPort: z
+                .number()
+                .int()
+                .min(1)
+                .max(65535)
+                .nullable()
+                .default(null),
             })
             .strict()
             .superRefine((value, context) => {
@@ -1212,13 +1414,14 @@ const planChangeInput = z
                 basic &&
                 (value.protocol !== "ip" ||
                   value.destination?.type !== "any" ||
-                  value.icmpType !== null)
+                  value.icmpType !== null ||
+                  value.destinationPort !== null)
               ) {
                 context.addIssue({
                   code: "custom",
                   path: ["aclNumber"],
                   message:
-                    "Basic ACL rules support only protocol=ip without destination or icmpType.",
+                    "Basic ACL rules support only protocol=ip without destination, icmpType, or destinationPort.",
                 });
               }
               if (
@@ -1229,6 +1432,17 @@ const planChangeInput = z
                   code: "custom",
                   path: ["icmpType"],
                   message: "icmpType requires protocol=icmp.",
+                });
+              }
+              if (
+                value.destinationPort !== null &&
+                value.protocol !== "tcp" &&
+                value.protocol !== "udp"
+              ) {
+                context.addIssue({
+                  code: "custom",
+                  path: ["destinationPort"],
+                  message: "destinationPort requires protocol=tcp or udp.",
                 });
               }
             }),
@@ -1271,6 +1485,9 @@ type ToolName =
   | "inspect_endpoint"
   | "configure_endpoint_ipv4"
   | "connect_sta_wlan"
+  | "control_server_service"
+  | "run_client_request"
+  | "read_endpoint_logs"
   | "save_device_config"
   | "open_lab"
   | "start_lab"
@@ -1359,43 +1576,94 @@ export const toolDefinitions: ToolDefinition[] = [
   {
     name: "ping_endpoint",
     description:
-      "Run a fixed, read-only ping from an already-open eNSP PC/Server/Client " +
-      "virtual terminal window through the elevated helper. The device must be a " +
-      "console-less endpoint in the topology. The helper matches an exact device-title " +
-      "top-level eNSP_Client or eNSP_PCServer window, supports common RichEdit " +
-      "command-line controls, sends only the internally constructed native ping " +
-      "command through WM_CHAR, and returns structured reachability " +
-      "and loss counters. Network devices with TCP consoles must use ping_device.",
+      "Run a fixed, read-only ping from an eNSP PC/Server/Client virtual terminal " +
+      "through the elevated helper. The device must be a console-less endpoint in the " +
+      "topology. When its exact-title window is missing and autoOpenWindow is true " +
+      "(the default), the helper may open it from topology canvas coordinates and must " +
+      "re-enumerate an exact title match before retrying; autoOpenWindow=false disables " +
+      "this path. The helper supports common RichEdit command-line controls, sends only " +
+      "the internally constructed native ping command through WM_CHAR, and returns " +
+      "structured reachability and loss counters. Network devices with TCP consoles " +
+      "must use ping_device.",
     inputSchema: pingEndpointInput,
   },
   {
     name: "inspect_endpoint",
     description:
-      "Read structured IPv4, MAC, DHCP mode, and available WLAN evidence from an " +
-      "already-open console-less PC, Server, Client, or STA window through the elevated " +
-      "helper. Window handles are re-enumerated for every request by exact process family " +
-      "and title. Missing GUI controls return ENDPOINT_GUI_UNSUPPORTED instead of inferred data.",
+      "Read structured IPv4, MAC, DHCP mode, and available WLAN evidence from a " +
+      "console-less PC, Server, Client, or STA through the elevated helper. When the " +
+      "exact-title window is missing and autoOpenWindow is true (default), the helper " +
+      "may open and re-verify it from topology canvas coordinates. Window handles are " +
+      "re-enumerated for every request by exact process family and title. Missing GUI " +
+      "controls return ENDPOINT_GUI_UNSUPPORTED instead of inferred data.",
     inputSchema: inspectEndpointInput,
   },
   {
     name: "configure_endpoint_ipv4",
     description:
-      "Apply one fixed DHCP or static IPv4 configuration to an already-open PC/STA " +
+      "Apply one fixed DHCP or static IPv4 configuration to a PC/STA " +
       "virtual endpoint through deterministic eNSP control IDs. The helper validates the " +
       "pre-change snapshot and supported controls before mutation, clicks only the fixed " +
       "mode/apply controls, reads back the result, and attempts a verified rollback if " +
-      "readback fails. Arbitrary commands and screen coordinates are not accepted.",
+      "readback fails. A missing exact-title window may first be opened from topology " +
+      "canvas coordinates when autoOpenWindow is true (default). Arbitrary commands and " +
+      "caller-supplied screen coordinates are not accepted.",
     inputSchema: configureEndpointIpv4Input,
   },
   {
     name: "connect_sta_wlan",
     description:
-      "Connect an already-open eNSP STA window to an exact SSID using only a verified " +
+      "Connect an eNSP STA window to an exact SSID using only a verified " +
       "SSID-list, Connect, and password-dialog control profile. WPA2-PSK passwords are " +
       "never returned or logged and are represented as [REDACTED]. If the installed STA " +
       "dialog cannot be automated through stable controls, the tool returns " +
-      "ENDPOINT_WLAN_UNSUPPORTED rather than claiming success.",
+      "ENDPOINT_WLAN_UNSUPPORTED rather than claiming success. A missing exact-title " +
+      "window may be opened from topology canvas coordinates when autoOpenWindow is true " +
+      "(default).",
     inputSchema: connectStaWlanInput,
+  },
+  {
+    name: "control_server_service",
+    description:
+      "Start or stop the HTTP or FTP service on an eNSP Server window " +
+      "through the elevated helper. The topology device must be exactly model Server, " +
+      "the lab must enable liveRead, processObservation, and configuration, and every " +
+      "request re-enumerates the exact-title window. When autoOpenWindow is true " +
+      "(default), a missing target may first be opened from topology canvas coordinates " +
+      "and verified by exact title. The worker selects the service " +
+      "tab through UIAutomation or TCM_SETCURSEL, invokes only a fixed Start/Stop " +
+      "control through InvokePattern or BM_CLICK, and requires a matching state " +
+      "readback. It never accepts a command string, foreground mouse click, or screen " +
+      "coordinate and returns ENDPOINT_GUI_UNSUPPORTED when the control contract is absent.",
+    inputSchema: controlServerServiceInput,
+  },
+  {
+    name: "run_client_request",
+    description:
+      "Run one structured HTTP or FTP request on an eNSP Client window " +
+      "through the elevated helper. HTTP accepts an http:// URL or an absolute path " +
+      "with a host and port; FTP accepts fixed login, list, or get actions with host, " +
+      "port, username, password, and remotePath. The lab must enable liveRead, " +
+      "processObservation, and configuration. The worker discovers the HTTP/FTP tab " +
+      "and labeled controls through UIAutomation, uses ValuePattern/WM_SETTEXT and " +
+      "InvokePattern/BM_CLICK, and returns the verified output. FTP passwords travel " +
+      "only in the authenticated helper request and per-worker stdin and are always " +
+      "returned as [REDACTED]; no arbitrary CLI text or caller-supplied screen " +
+      "coordinates are accepted. A missing exact-title window may be opened from " +
+      "topology canvas coordinates when autoOpenWindow is true (default).",
+    inputSchema: runClientRequestInput,
+  },
+  {
+    name: "read_endpoint_logs",
+    description:
+      "Read structured log lines from an eNSP Server log tab or Client " +
+      "application output area through the elevated helper. Only topology models " +
+      "Server and Client are accepted; the operation is read-only and requires " +
+      "liveRead plus processObservation. Output is limited to the most recent 200 " +
+      "non-empty lines and common password, token, authorization, and FTP userinfo " +
+      "forms are redacted before return. A missing exact-title window may be opened " +
+      "from topology canvas coordinates when autoOpenWindow is true (default).",
+    inputSchema: readEndpointLogsInput,
   },
   {
     name: "save_device_config",
@@ -1441,7 +1709,8 @@ export const toolDefinitions: ToolDefinition[] = [
       "existing Access/Trunk interface changes, Vlanif IPv4, exact static routes, OSPF networks " +
       "and area authentication, STP priority, AR-router NAT outbound and NAT server rules, " +
       "global DHCP pools, AC CAPWAP source and WLAN templates/AP registration, and S-series " +
-      "VRRP groups, advanced/basic ACL rules, and AR2220 interface traffic-filter bindings. " +
+      "VRRP groups, advanced/basic ACL rules with optional TCP/UDP destinationPort, and AR2220 " +
+      "interface traffic-filter bindings. " +
       "Returns a one-time planId, current state, normalized difference, " +
       "fixed command preview, snapshot and startup-configuration persistence plan, inverse action, " +
       "and preconditions; it does not modify the device.",
@@ -1551,11 +1820,13 @@ export function createApp(
     deviceSelector: string;
     requireSta: boolean;
     requireConfiguration: boolean;
+    allowedModels?: EndpointModel[];
   }): Promise<{
     lab: ReturnType<typeof findLab>;
     topology: Awaited<ReturnType<TopologyStore["load"]>>;
     device: TopologyDevice;
     endpointKind: "pc" | "sta";
+    endpointModel: EndpointModel;
   }> {
     const lab = findLab(host.config, input.labId);
     if (
@@ -1576,9 +1847,11 @@ export function createApp(
     }
     const topology = await topologyStore.load(lab);
     const device = findDevice(topology, input.deviceSelector);
+    const endpointModel = endpointModelFor(device.model);
     const endpointKind = endpointKindForModel(device.model);
     if (
       device.consolePort !== null ||
+      endpointModel === null ||
       endpointKind === null ||
       !ENDPOINT_MODEL_PATTERN.test(device.model)
     ) {
@@ -1589,6 +1862,23 @@ export function createApp(
           deviceId: device.id,
           deviceName: device.name,
           model: device.model,
+          consolePort: device.consolePort,
+        },
+      );
+    }
+    if (
+      input.allowedModels !== undefined &&
+      !input.allowedModels.includes(endpointModel)
+    ) {
+      throw new AppError(
+        "ENDPOINT_DEVICE_UNSUPPORTED",
+        `${device.name} is not a supported ${input.allowedModels.join("/")} endpoint for this operation.`,
+        {
+          deviceId: device.id,
+          deviceName: device.name,
+          model: device.model,
+          endpointModel,
+          allowedModels: input.allowedModels,
           consolePort: device.consolePort,
         },
       );
@@ -1605,7 +1895,63 @@ export function createApp(
         },
       );
     }
-    return { lab, topology, device, endpointKind };
+    return { lab, topology, device, endpointKind, endpointModel };
+  }
+
+  async function callEndpointHelper<T>(input: {
+    action: HelperAction;
+    params: Record<string, unknown>;
+    resultSchema: z.ZodType<T>;
+    autoOpenWindow: boolean;
+    device: TopologyDevice;
+    isWindowNotFound: (value: T) => boolean;
+  }): Promise<T> {
+    const invoke = async (): Promise<T> =>
+      input.resultSchema.parse(await helperClient.call(input.action, input.params));
+
+    try {
+      const firstResult = await invoke();
+      if (
+        !input.autoOpenWindow ||
+        !input.isWindowNotFound(firstResult)
+      ) {
+        return firstResult;
+      }
+    } catch (error) {
+      if (
+        !input.autoOpenWindow ||
+        asAppError(error).code !== "ENDPOINT_WINDOW_NOT_FOUND"
+      ) {
+        throw error;
+      }
+    }
+
+    const opened = endpointOpenWindowWorkerResultSchema.parse(
+      await helperClient.call("endpoint_open_window", {
+        deviceTitle: input.device.name,
+        canvasPosition: input.device.canvasPosition,
+        timeoutMs: 15_000,
+      }),
+    );
+    if (
+      opened.status !== "ok" ||
+      (!opened.opened && !opened.alreadyOpen)
+    ) {
+      throw new AppError(
+        "ENDPOINT_WINDOW_OPEN_FAILED",
+        opened.message || "The endpoint window could not be opened and verified.",
+        {
+          deviceTitle: input.device.name,
+          phaseStatus: opened.status,
+          opened: opened.opened,
+          alreadyOpen: opened.alreadyOpen,
+          method: opened.method,
+          diagnostics: opened.diagnostics,
+        },
+      );
+    }
+
+    return await invoke();
   }
 
   async function callTool(name: ToolName, input: unknown): Promise<unknown> {
@@ -1621,6 +1967,27 @@ export function createApp(
             supportedChangeKinds: [...supportedChangeKinds],
             helperProtocolVersion: helperVersion,
             endpointKinds: ["PC", "Server", "Client", "STA"],
+            endpointCapabilities: {
+              windowAutoOpen: {
+                enabledByDefault: true,
+                requiresTopologyCanvasCoordinates: true,
+                verifiesExactTitleWindow: true,
+              },
+              serverServiceControl: {
+                models: ["Server"],
+                services: ["http", "ftp"],
+                actions: ["start", "stop"],
+              },
+              clientRequests: {
+                models: ["Client"],
+                protocols: ["http", "ftp"],
+                ftpActions: ["login", "list", "get"],
+              },
+              endpointLogReads: {
+                models: ["Server", "Client"],
+                maxLines: 200,
+              },
+            },
           };
         }
         case "list_labs": {
@@ -1870,14 +2237,19 @@ export function createApp(
               },
             );
           }
-          const worker = endpointPingWorkerResultSchema.parse(
-            await helperClient.call("endpoint_ping", {
+          const worker = await callEndpointHelper({
+            action: "endpoint_ping",
+            params: {
               deviceTitle: device.name,
               targetIp: args.targetIp,
               count: args.count,
               timeoutMs: args.timeoutMs,
-            }),
-          );
+            },
+            resultSchema: endpointPingWorkerResultSchema,
+            autoOpenWindow: args.autoOpenWindow,
+            device,
+            isWindowNotFound: (value) => value.status === "window_not_found",
+          });
           if (worker.status === "window_not_found") {
             throw new AppError(
               "ENDPOINT_WINDOW_NOT_FOUND",
@@ -1958,13 +2330,18 @@ export function createApp(
             requireSta: false,
             requireConfiguration: false,
           });
-          const worker = endpointControlWorkerResultSchema.parse(
-            await helperClient.call("endpoint_inspect", {
+          const worker = await callEndpointHelper({
+            action: "endpoint_inspect",
+            params: {
               deviceTitle: target.device.name,
               endpointKind: target.endpointKind,
               timeoutMs: args.timeoutMs,
-            }),
-          );
+            },
+            resultSchema: endpointControlWorkerResultSchema,
+            autoOpenWindow: args.autoOpenWindow,
+            device: target.device,
+            isWindowNotFound: (value) => value.status === "window_not_found",
+          });
           if (worker.status !== "ok") {
             throw new AppError(
               worker.status === "window_not_found"
@@ -2011,8 +2388,9 @@ export function createApp(
             requireSta: false,
             requireConfiguration: true,
           });
-          const worker = endpointControlWorkerResultSchema.parse(
-            await helperClient.call("endpoint_configure_ipv4", {
+          const worker = await callEndpointHelper({
+            action: "endpoint_configure_ipv4",
+            params: {
               deviceTitle: target.device.name,
               endpointKind: target.endpointKind,
               mode: args.mode,
@@ -2026,8 +2404,12 @@ export function createApp(
               ...(args.dns1 === undefined ? {} : { dns1: args.dns1 }),
               ...(args.dns2 === undefined ? {} : { dns2: args.dns2 }),
               timeoutMs: args.timeoutMs,
-            }),
-          );
+            },
+            resultSchema: endpointControlWorkerResultSchema,
+            autoOpenWindow: args.autoOpenWindow,
+            device: target.device,
+            isWindowNotFound: (value) => value.status === "window_not_found",
+          });
           if (worker.status !== "ok") {
             throw new AppError(
               worker.status === "window_not_found"
@@ -2095,9 +2477,14 @@ export function createApp(
               : { password: args.password }),
             timeoutMs: args.timeoutMs,
           };
-          const worker = endpointControlWorkerResultSchema.parse(
-            await helperClient.call("endpoint_connect_wlan", helperParams),
-          );
+          const worker = await callEndpointHelper({
+            action: "endpoint_connect_wlan",
+            params: helperParams,
+            resultSchema: endpointControlWorkerResultSchema,
+            autoOpenWindow: args.autoOpenWindow,
+            device: target.device,
+            isWindowNotFound: (value) => value.status === "window_not_found",
+          });
           if (worker.status !== "ok") {
             throw new AppError(
               worker.status === "window_not_found"
@@ -2139,6 +2526,245 @@ export function createApp(
             window: worker.window,
             controls: worker.controls,
             credentials: worker.credentials,
+            elapsedMs: worker.elapsedMs,
+          };
+        }
+        case "control_server_service": {
+          const args = controlServerServiceInput.parse(input);
+          const target = await resolveEndpointTarget({
+            labId: args.labId,
+            deviceSelector: args.device,
+            requireSta: false,
+            requireConfiguration: true,
+            allowedModels: ["Server"],
+          });
+          const worker = await callEndpointHelper({
+            action: "endpoint_server_service",
+            params: {
+              deviceTitle: target.device.name,
+              endpointRole: "server",
+              service: args.service,
+              action: args.action,
+              timeoutMs: args.timeoutMs,
+            },
+            resultSchema: endpointServerServiceWorkerResultSchema,
+            autoOpenWindow: args.autoOpenWindow,
+            device: target.device,
+            isWindowNotFound: (value) => value.status === "window_not_found",
+          });
+          if (worker.status !== "ok") {
+            throw new AppError(
+              worker.status === "window_not_found"
+                ? "ENDPOINT_WINDOW_NOT_FOUND"
+                : worker.status === "gui_unsupported"
+                  ? "ENDPOINT_GUI_UNSUPPORTED"
+                  : "ENDPOINT_SERVICE_FAILED",
+              worker.message || "The Server service action could not be verified.",
+              {
+                deviceTitle: target.device.name,
+                service: args.service,
+                requestedAction: args.action,
+                controls: worker.controls,
+                beforeState: worker.beforeState,
+                afterState: worker.afterState,
+                invoked: worker.invoked,
+                changed: worker.changed,
+              },
+            );
+          }
+          return {
+            labId: target.lab.id,
+            source: "elevated_helper" as const,
+            observedAt: new Date().toISOString(),
+            topologyRevision: target.topology.revision,
+            device: {
+              id: target.device.id,
+              name: target.device.name,
+              model: target.device.model,
+              consolePort: null,
+            },
+            endpointRole: "server" as const,
+            request: {
+              service: args.service,
+              action: args.action,
+            },
+            status: worker.status,
+            beforeState: worker.beforeState,
+            afterState: worker.afterState,
+            changed: worker.changed,
+            invoked: worker.invoked,
+            tabSelected: worker.tabSelected,
+            window: worker.window,
+            controls: worker.controls,
+            elapsedMs: worker.elapsedMs,
+          };
+        }
+        case "run_client_request": {
+          const args = runClientRequestInput.parse(input);
+          const target = await resolveEndpointTarget({
+            labId: args.labId,
+            deviceSelector: args.device,
+            requireSta: false,
+            requireConfiguration: true,
+            allowedModels: ["Client"],
+          });
+          const helperParams: Record<string, unknown> = {
+            deviceTitle: target.device.name,
+            endpointRole: "client",
+            protocol: args.protocol,
+            timeoutMs: args.timeoutMs,
+          };
+          if (args.protocol === "http") {
+            helperParams.url = args.url;
+            if (args.host !== undefined) {
+              helperParams.host = args.host;
+            }
+            if (args.port !== undefined) {
+              helperParams.port = args.port;
+            }
+          } else {
+            helperParams.host = args.host;
+            helperParams.port = args.port ?? 21;
+            helperParams.action = args.action;
+            helperParams.username = args.username;
+            helperParams.password = args.password;
+            if (args.remotePath !== undefined) {
+              helperParams.remotePath = args.remotePath;
+            }
+          }
+          const worker = await callEndpointHelper({
+            action: "endpoint_client_request",
+            params: helperParams,
+            resultSchema: endpointClientRequestWorkerResultSchema,
+            autoOpenWindow: args.autoOpenWindow,
+            device: target.device,
+            isWindowNotFound: (value) => value.status === "window_not_found",
+          });
+          if (worker.status !== "ok") {
+            throw new AppError(
+              worker.status === "window_not_found"
+                ? "ENDPOINT_WINDOW_NOT_FOUND"
+                : worker.status === "gui_unsupported"
+                  ? "ENDPOINT_GUI_UNSUPPORTED"
+                  : "ENDPOINT_REQUEST_FAILED",
+              worker.message || "The Client request did not produce verified output.",
+              {
+                deviceTitle: target.device.name,
+                protocol: args.protocol,
+                requestAction: worker.requestAction,
+                ...(args.protocol === "ftp"
+                  ? { password: "[REDACTED]" }
+                  : {}),
+                controls: worker.controls,
+                output: worker.output,
+                outputLineCount: worker.outputLineCount,
+                changed: worker.changed,
+              },
+            );
+          }
+          return {
+            labId: target.lab.id,
+            source: "elevated_helper" as const,
+            observedAt: new Date().toISOString(),
+            topologyRevision: target.topology.revision,
+            device: {
+              id: target.device.id,
+              name: target.device.name,
+              model: target.device.model,
+              consolePort: null,
+            },
+            endpointRole: "client" as const,
+            protocol: worker.protocol,
+            request:
+              args.protocol === "http"
+                ? {
+                    protocol: "http" as const,
+                      url: args.url ?? null,
+                    host: args.host ?? null,
+                    port: args.port ?? null,
+                  }
+                : {
+                    protocol: "ftp" as const,
+                    host: args.host,
+                    port: args.port ?? 21,
+                    action: args.action,
+                    username: args.username ?? null,
+                    password: "[REDACTED]" as const,
+                    remotePath: args.remotePath ?? null,
+                  },
+            status: worker.status,
+            requestAction: worker.requestAction,
+            output: worker.output,
+            outputLineCount: worker.outputLineCount,
+            changed: worker.changed,
+            loginInvoked: worker.loginInvoked,
+            actionInvoked: worker.actionInvoked,
+            tabSelected: worker.tabSelected,
+            window: worker.window,
+            controls: worker.controls,
+            credentials: worker.credentials,
+            elapsedMs: worker.elapsedMs,
+          };
+        }
+        case "read_endpoint_logs": {
+          const args = readEndpointLogsInput.parse(input);
+          const target = await resolveEndpointTarget({
+            labId: args.labId,
+            deviceSelector: args.device,
+            requireSta: false,
+            requireConfiguration: false,
+            allowedModels: ["Server", "Client"],
+          });
+          const endpointRole =
+            target.endpointModel === "Server" ? "server" : "client";
+          const worker = await callEndpointHelper({
+            action: "endpoint_read_logs",
+            params: {
+              deviceTitle: target.device.name,
+              endpointRole,
+              timeoutMs: args.timeoutMs,
+            },
+            resultSchema: endpointLogsWorkerResultSchema,
+            autoOpenWindow: args.autoOpenWindow,
+            device: target.device,
+            isWindowNotFound: (value) => value.status === "window_not_found",
+          });
+          if (worker.status !== "ok") {
+            throw new AppError(
+              worker.status === "window_not_found"
+                ? "ENDPOINT_WINDOW_NOT_FOUND"
+                : worker.status === "gui_unsupported"
+                  ? "ENDPOINT_GUI_UNSUPPORTED"
+                  : "ENDPOINT_LOG_FAILED",
+              worker.message || "The endpoint log read failed.",
+              {
+                deviceTitle: target.device.name,
+                endpointRole,
+                controls: worker.controls,
+              },
+            );
+          }
+          return {
+            labId: target.lab.id,
+            source: "elevated_helper" as const,
+            observedAt: new Date().toISOString(),
+            topologyRevision: target.topology.revision,
+            device: {
+              id: target.device.id,
+              name: target.device.name,
+              model: target.device.model,
+              consolePort: null,
+            },
+            endpointRole,
+            status: worker.status,
+            collectionSource: worker.collectionSource,
+            lines: worker.lines,
+            lineCount: worker.lineCount,
+            truncated: worker.truncated,
+            redactionApplied: worker.redactionApplied,
+            tabSelected: worker.tabSelected,
+            window: worker.window,
+            controls: worker.controls,
             elapsedMs: worker.elapsedMs,
           };
         }

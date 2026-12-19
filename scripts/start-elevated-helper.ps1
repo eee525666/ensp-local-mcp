@@ -1,5 +1,7 @@
 param(
-    [string]$ConfigPath = ''
+    [string]$ConfigPath = '',
+    [string]$NodePath = '',
+    [switch]$NoElevationRequest
 )
 
 $ErrorActionPreference = 'Stop'
@@ -37,7 +39,10 @@ if (-not (Test-Path -LiteralPath $tokenPath -PathType Leaf)) {
     try {
         $bytes = New-Object byte[] 32
         $random.GetBytes($bytes)
-        $token = [Convert]::ToHexString($bytes).ToLowerInvariant()
+        $token = [string]::Join(
+            '',
+            @($bytes | ForEach-Object { '{0:x2}' -f $_ })
+        )
         Set-Content -LiteralPath $tokenPath -Value $token -NoNewline -Encoding ascii
     } finally {
         $random.Dispose()
@@ -77,19 +82,30 @@ $helperScript = Join-Path $serviceRoot 'dist\src\helper-server.js'
 if (-not (Test-Path -LiteralPath $helperScript -PathType Leaf)) {
     throw "Helper build is missing: $helperScript. Run npm run build first."
 }
-$nodePath = (Get-Command node.exe -ErrorAction Stop).Source
+$nodeExecutable = if ([string]::IsNullOrWhiteSpace($NodePath)) {
+    (Get-Command node.exe -ErrorAction Stop).Source
+} else {
+    Resolve-ServicePath $NodePath
+}
+if (-not (Test-Path -LiteralPath $nodeExecutable -PathType Leaf)) {
+    throw "Node executable is missing: $nodeExecutable"
+}
 $arguments = @(
     $helperScript
     '--config'
     $resolvedConfig
 )
-$process = Start-Process `
-    -FilePath $nodePath `
-    -ArgumentList $arguments `
-    -WorkingDirectory $serviceRoot `
-    -Verb RunAs `
-    -WindowStyle Hidden `
-    -PassThru
+$startParameters = @{
+    FilePath = $nodeExecutable
+    ArgumentList = $arguments
+    WorkingDirectory = $serviceRoot
+    WindowStyle = 'Hidden'
+    PassThru = $true
+}
+if (-not $NoElevationRequest) {
+    $startParameters.Verb = 'RunAs'
+}
+$process = Start-Process @startParameters
 
 $deadline = [DateTime]::UtcNow.AddSeconds(15)
 while ([DateTime]::UtcNow -lt $deadline) {

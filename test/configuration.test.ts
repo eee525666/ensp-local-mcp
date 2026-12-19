@@ -614,7 +614,9 @@ function aclRuleRequest(
           network: "198.18.89.0",
           prefixLength: 24,
         },
-        icmpType: overrides.icmpType ?? "echo",
+        icmpType:
+          overrides.icmpType === undefined ? "echo" : overrides.icmpType,
+        destinationPort: overrides.destinationPort ?? null,
       },
     },
   };
@@ -4411,6 +4413,9 @@ function fakeAclRuleDefinition(target: AclRuleTarget): AclRuleDefinition {
   if (target.icmpType !== null) {
     parts.push("icmp-type", target.icmpType);
   }
+  if (target.destinationPort !== undefined && target.destinationPort !== null) {
+    parts.push("destination-port", "eq", String(target.destinationPort));
+  }
   return {
     sequence: target.ruleId,
     advanced,
@@ -4428,6 +4433,12 @@ function fakeAclRuleDefinition(target: AclRuleTarget): AclRuleDefinition {
         ? null
         : fakeWildcard(target.destination.prefixLength),
     icmpType: target.icmpType,
+    destinationPort: target.destinationPort ?? null,
+    destinationPortToken:
+      target.destinationPort === undefined ||
+      target.destinationPort === null
+        ? null
+        : String(target.destinationPort),
     raw: parts.join(" "),
   };
 }
@@ -8336,6 +8347,83 @@ describe("configuration planning and application", () => {
         "final_verify:succeeded",
       ],
     );
+  });
+
+  test("commits an advanced TCP ACL rule with an exact destination port", async () => {
+    const configurator = new FakeConfigurator();
+    configurator.identitySystemMac = "00-E0-FC-60-1B-9A";
+    const manager = createManager(configurator);
+    const target: AclRuleTarget = {
+      aclNumber: 3015,
+      ruleId: 10,
+      action: "permit",
+      protocol: "tcp",
+      source: {
+        type: "network",
+        network: "192.168.1.1",
+        prefixLength: 32,
+      },
+      destination: {
+        type: "network",
+        network: "172.16.1.100",
+        prefixLength: 32,
+      },
+      icmpType: null,
+      destinationPort: 21,
+    };
+    const plan = (await manager.planChange(
+      aclRuleRequest("add", target),
+    )) as {
+      planId: string;
+      change: { target: AclRuleTarget };
+    };
+    assert.equal(plan.change.target.destinationPort, 21);
+
+    const result = (await manager.applyChange(plan.planId)) as {
+      status: string;
+    };
+    assert.equal(result.status, "verified");
+    assert.equal(
+      configurator.aclRules[0]?.raw,
+      "rule 10 permit tcp source 192.168.1.1 0.0.0.0 destination 172.16.1.100 0.0.0.0 destination-port eq 21",
+    );
+    const removePlan = (await manager.planChange(
+      aclRuleRequest("remove", target),
+    )) as { planId: string };
+    const removeResult = (await manager.applyChange(removePlan.planId)) as {
+      status: string;
+    };
+    assert.equal(removeResult.status, "verified");
+    assert.deepEqual(configurator.aclRules, []);
+    assert.deepEqual(configurator.savedAclRules, []);
+  });
+
+  test("rolls back a destination-port ACL rule after a save failure", async () => {
+    const configurator = new FakeConfigurator();
+    configurator.identitySystemMac = "00-E0-FC-60-1B-9A";
+    configurator.aclRulePersistFailuresRemaining = 1;
+    const manager = createManager(configurator);
+    const target: AclRuleTarget = {
+      aclNumber: 3015,
+      ruleId: 15,
+      action: "permit",
+      protocol: "udp",
+      source: { type: "any", network: null, prefixLength: null },
+      destination: null,
+      icmpType: null,
+      destinationPort: 53,
+    };
+    const plan = (await manager.planChange(
+      aclRuleRequest("add", target),
+    )) as { planId: string };
+    const result = (await manager.applyChange(plan.planId)) as {
+      status: string;
+      recovery: { status: string };
+    };
+    assert.equal(result.status, "rolled_back");
+    assert.equal(result.recovery.status, "rolled_back");
+    assert.deepEqual(configurator.aclRules, []);
+    assert.deepEqual(configurator.savedAclRules, []);
   });
 
   test("supports basic ACL rules on switches and exact rule removal on routers", async () => {

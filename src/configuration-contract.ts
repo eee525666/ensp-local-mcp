@@ -712,6 +712,7 @@ export function normalizedAclRuleTarget(target: AclRuleTarget) {
             prefixLength: target.destination.prefixLength,
           },
     icmpType: target.icmpType,
+    destinationPort: target.destinationPort ?? null,
   };
 }
 
@@ -735,6 +736,9 @@ export function normalizedAclRuleObservation(
           destinationNetwork: observation.rule.destinationNetwork,
           destinationWildcard: observation.rule.destinationWildcard,
           icmpType: observation.rule.icmpType,
+          destinationPort: observation.rule.destinationPort ?? null,
+          destinationPortToken:
+            observation.rule.destinationPortToken ?? null,
           raw: observation.rule.raw,
         },
     ruleCount: observation.ruleCount,

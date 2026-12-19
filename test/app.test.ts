@@ -45,6 +45,30 @@ function config(): ServerConfig {
   };
 }
 
+function endpointServicesConfig(configuration = true): ServerConfig {
+  const value = config();
+  const lab = value.labs[0];
+  if (lab !== undefined) {
+    lab.topologyPath = "test/fixtures/endpoint-services.topo";
+    lab.capabilities.configuration = configuration;
+  }
+  return value;
+}
+
+function endpointWindowEvidence(): Record<string, unknown> {
+  return {
+    found: true,
+    processId: 101,
+    processName: "eNSP_Client",
+    title: "Server1",
+    handle: "100",
+    visibleBefore: true,
+    minimizedBefore: false,
+    restored: false,
+    visibleAfterRestore: true,
+  };
+}
+
 function endpointControlResult(
   overrides: Record<string, unknown> = {},
 ): Record<string, unknown> {
@@ -147,6 +171,22 @@ describe("MCP application interface", () => {
       supportedChangeKinds: string[];
       helperProtocolVersion: number;
       endpointKinds: string[];
+      endpointCapabilities: {
+        windowAutoOpen: {
+          enabledByDefault: boolean;
+          requiresTopologyCanvasCoordinates: boolean;
+          verifiesExactTitleWindow: boolean;
+        };
+        serverServiceControl: {
+          services: string[];
+          actions: string[];
+        };
+        clientRequests: {
+          protocols: string[];
+          ftpActions: string[];
+        };
+        endpointLogReads: { maxLines: number };
+      };
     };
     assert.equal(result.name, "ensp-local-mcp");
     assert.equal(result.version, "0.1.0");
@@ -163,6 +203,9 @@ describe("MCP application interface", () => {
       "inspect_endpoint",
       "configure_endpoint_ipv4",
       "connect_sta_wlan",
+      "control_server_service",
+      "run_client_request",
+      "read_endpoint_logs",
       "save_device_config",
       "open_lab",
       "start_lab",
@@ -217,6 +260,21 @@ describe("MCP application interface", () => {
       "Client",
       "STA",
     ]);
+    assert.deepEqual(result.endpointCapabilities.windowAutoOpen, {
+      enabledByDefault: true,
+      requiresTopologyCanvasCoordinates: true,
+      verifiesExactTitleWindow: true,
+    });
+    assert.deepEqual(result.endpointCapabilities.serverServiceControl.services, [
+      "http",
+      "ftp",
+    ]);
+    assert.deepEqual(result.endpointCapabilities.clientRequests.ftpActions, [
+      "login",
+      "list",
+      "get",
+    ]);
+    assert.equal(result.endpointCapabilities.endpointLogReads.maxLines, 200);
   });
 
   test("gets a topology and a device through the MCP-facing interface", async () => {
@@ -1002,6 +1060,42 @@ describe("MCP application interface", () => {
         },
       },
       {
+        kind: "configure_acl_rule",
+        operation: "add",
+        target: {
+          aclNumber: 3015,
+          ruleId: 10,
+          action: "permit",
+          protocol: "tcp",
+          source: {
+            type: "network",
+            network: "192.168.1.1",
+            prefixLength: 32,
+          },
+          destination: {
+            type: "network",
+            network: "172.16.1.100",
+            prefixLength: 32,
+          },
+          icmpType: null,
+          destinationPort: 21,
+        },
+      },
+      {
+        kind: "configure_acl_rule",
+        operation: "add",
+        target: {
+          aclNumber: 3015,
+          ruleId: 15,
+          action: "permit",
+          protocol: "udp",
+          source: { type: "any" },
+          destination: { type: "any" },
+          icmpType: null,
+          destinationPort: 53,
+        },
+      },
+      {
         kind: "configure_interface_traffic_filter",
         operation: "set",
         interfaceName: "GigabitEthernet0/0/0",
@@ -1034,6 +1128,62 @@ describe("MCP application interface", () => {
           source: { type: "any" },
           destination: { type: "any" },
           icmpType: "echo",
+        },
+      },
+      {
+        kind: "configure_acl_rule",
+        operation: "add",
+        target: {
+          aclNumber: 3015,
+          ruleId: 10,
+          action: "permit",
+          protocol: "tcp",
+          source: { type: "any" },
+          destination: { type: "any" },
+          icmpType: null,
+          destinationPort: 0,
+        },
+      },
+      {
+        kind: "configure_acl_rule",
+        operation: "add",
+        target: {
+          aclNumber: 3015,
+          ruleId: 10,
+          action: "permit",
+          protocol: "icmp",
+          source: { type: "any" },
+          destination: { type: "any" },
+          icmpType: "echo",
+          destinationPort: 21,
+        },
+      },
+      {
+        kind: "configure_acl_rule",
+        operation: "add",
+        target: {
+          aclNumber: 2000,
+          ruleId: 5,
+          action: "permit",
+          protocol: "ip",
+          source: { type: "any" },
+          destination: { type: "any" },
+          icmpType: null,
+          destinationPort: 21,
+        },
+      },
+      {
+        kind: "configure_acl_rule",
+        operation: "add",
+        target: {
+          aclNumber: 3015,
+          ruleId: 10,
+          action: "permit",
+          protocol: "tcp",
+          source: { type: "any" },
+          destination: { type: "any" },
+          icmpType: null,
+          destinationPort: 65536,
         },
       },
       {
@@ -2519,6 +2669,184 @@ describe("MCP application interface", () => {
     ]);
   });
 
+  test("opens a missing endpoint window from topology coordinates and retries once", async () => {
+    const calls: Array<{ action: string; params: Record<string, unknown> }> = [];
+    let pingAttempts = 0;
+    const app = createApp(
+      { config: config() },
+      {
+        helperClient: {
+          async call(action, params = {}) {
+            calls.push({ action, params });
+            if (action === "endpoint_open_window") {
+              return {
+                status: "ok",
+                action: "open_window",
+                deviceTitle: "PC1",
+                elapsedMs: 150,
+                opened: true,
+                alreadyOpen: false,
+                method: "background_message",
+                message: "exact title verified",
+                diagnostics: {
+                  endpointWindowFound: true,
+                  mainWindowFound: true,
+                  mainWindowClassName: "eNSP_Client",
+                  canvasClassName: "CanvasHost",
+                  dpi: 96,
+                  dpiScale: 1,
+                  coordinateInsideCanvas: true,
+                  uiaInvokeAttempted: false,
+                  backgroundMessageDelivered: true,
+                  precisionDoubleClickAttempted: false,
+                  foregroundConfirmed: false,
+                  cursorRestored: false,
+                  mismatchedWindowObserved: false,
+                },
+              };
+            }
+            if (action === "endpoint_ping") {
+              pingAttempts += 1;
+              if (pingAttempts === 1) {
+                throw new AppError(
+                  "ENDPOINT_WINDOW_NOT_FOUND",
+                  "The exact endpoint window is not open.",
+                );
+              }
+              return {
+                status: "ok",
+                deviceTitle: "PC1",
+                targetIp: "10.1.1.100",
+                count: 4,
+                command: "ping 10.1.1.100",
+                output: [
+                  "4 packet(s) transmitted",
+                  "4 packet(s) received",
+                  "0.00% packet loss",
+                  "round-trip min/avg/max = 15/16/16 ms",
+                  "PC1>",
+                ].join("\r\n"),
+                pingCompleted: true,
+                controlId: 1084,
+                tabSelected: true,
+                elapsedMs: 500,
+              };
+            }
+            assert.fail(`Unexpected helper action: ${action}`);
+          },
+          async ping() {
+            return { helper: "mock" };
+          },
+        },
+      },
+    );
+
+    const result = (await app.callTool("ping_endpoint", {
+      labId: "campus",
+      device: "PC1",
+      targetIp: "10.1.1.100",
+    })) as { reachable: boolean; received: number };
+    assert.equal(result.reachable, true);
+    assert.equal(result.received, 4);
+    assert.equal(pingAttempts, 2);
+    assert.deepEqual(calls, [
+      {
+        action: "endpoint_ping",
+        params: {
+          deviceTitle: "PC1",
+          targetIp: "10.1.1.100",
+          count: 4,
+          timeoutMs: 15_000,
+        },
+      },
+      {
+        action: "endpoint_open_window",
+        params: {
+          deviceTitle: "PC1",
+          canvasPosition: { x: 474, y: 716 },
+          timeoutMs: 15_000,
+        },
+      },
+      {
+        action: "endpoint_ping",
+        params: {
+          deviceTitle: "PC1",
+          targetIp: "10.1.1.100",
+          count: 4,
+          timeoutMs: 15_000,
+        },
+      },
+    ]);
+  });
+
+  test("does not retry the endpoint action when the exact window gate fails", async () => {
+    const calls: Array<{ action: string; params: Record<string, unknown> }> = [];
+    const app = createApp(
+      { config: config() },
+      {
+        helperClient: {
+          async call(action, params = {}) {
+            calls.push({ action, params });
+            if (action === "endpoint_ping") {
+              throw new AppError(
+                "ENDPOINT_WINDOW_NOT_FOUND",
+                "The exact endpoint window is not open.",
+              );
+            }
+            if (action === "endpoint_open_window") {
+              return {
+                status: "window_not_found",
+                action: "open_window",
+                deviceTitle: "PC1",
+                elapsedMs: 4_500,
+                opened: false,
+                alreadyOpen: false,
+                method: "none",
+                message: "Exact title was not observed.",
+                diagnostics: {
+                  endpointWindowFound: false,
+                  mainWindowFound: true,
+                  mainWindowClassName: "eNSP_Client",
+                  canvasClassName: "CanvasHost",
+                  dpi: 96,
+                  dpiScale: 1,
+                  coordinateInsideCanvas: true,
+                  uiaInvokeAttempted: false,
+                  backgroundMessageDelivered: true,
+                  precisionDoubleClickAttempted: true,
+                  foregroundConfirmed: true,
+                  cursorRestored: true,
+                  mismatchedWindowObserved: false,
+                },
+              };
+            }
+            assert.fail(`Unexpected helper action: ${action}`);
+          },
+          async ping() {
+            return { helper: "mock" };
+          },
+        },
+      },
+    );
+
+    await assert.rejects(
+      () =>
+        app.callTool("ping_endpoint", {
+          labId: "campus",
+          device: "PC1",
+          targetIp: "10.1.1.100",
+        }),
+      (error: unknown) =>
+        error instanceof AppError &&
+        error.code === "ENDPOINT_WINDOW_OPEN_FAILED" &&
+        error.details.phaseStatus === "window_not_found",
+    );
+    assert.deepEqual(
+      calls.map((entry) => entry.action),
+      ["endpoint_ping", "endpoint_open_window"],
+    );
+  });
+
   test("reports full endpoint loss as unreachable", async () => {
     const app = createApp(
       { config: config() },
@@ -2591,6 +2919,7 @@ describe("MCP application interface", () => {
           labId: "campus",
           device: "PC1",
           targetIp: "10.1.1.100",
+          autoOpenWindow: false,
         }),
       (error: unknown) =>
         error instanceof AppError &&
@@ -2885,6 +3214,420 @@ describe("MCP application interface", () => {
           device: "PC1",
           ssid: "CAMPUS-WLAN",
           securityMode: "open",
+        }),
+      (error: unknown) =>
+        error instanceof AppError &&
+        error.code === "ENDPOINT_DEVICE_UNSUPPORTED",
+    );
+  });
+
+  test("controls a Server HTTP service through a fixed state-verified helper action", async () => {
+    const calls: Array<{ action: string; params: Record<string, unknown> }> = [];
+    const app = createApp(
+      { config: endpointServicesConfig(true) },
+      {
+        helperClient: {
+          async call(action, params = {}) {
+            calls.push({ action, params });
+            return {
+              status: "ok",
+              action: "server_service",
+              deviceTitle: "Server1",
+              endpointRole: "server",
+              message: "",
+              elapsedMs: 25,
+              window: endpointWindowEvidence(),
+              controls: {
+                httpTab: true,
+                ftpTab: true,
+                startButton: true,
+                stopButton: false,
+                statusRegion: true,
+              },
+              service: "http",
+              requestedAction: "start",
+              tabSelected: true,
+              beforeState: "stopped",
+              afterState: "running",
+              invoked: true,
+              changed: true,
+            };
+          },
+          async ping() {
+            return { helper: "mock" };
+          },
+        },
+      },
+    );
+    const result = (await app.callTool("control_server_service", {
+      labId: "campus",
+      device: "Server1",
+      service: "http",
+      action: "start",
+    })) as {
+      endpointRole: string;
+      status: string;
+      beforeState: string;
+      afterState: string;
+      changed: boolean;
+      invoked: boolean;
+    };
+    assert.equal(result.endpointRole, "server");
+    assert.equal(result.status, "ok");
+    assert.equal(result.beforeState, "stopped");
+    assert.equal(result.afterState, "running");
+    assert.equal(result.changed, true);
+    assert.equal(result.invoked, true);
+    assert.deepEqual(calls, [
+      {
+        action: "endpoint_server_service",
+        params: {
+          deviceTitle: "Server1",
+          endpointRole: "server",
+          service: "http",
+          action: "start",
+          timeoutMs: 20_000,
+        },
+      },
+    ]);
+
+    await assert.rejects(
+      () =>
+        app.callTool("control_server_service", {
+          labId: "campus",
+          device: "PC1",
+          service: "http",
+          action: "start",
+        }),
+      (error: unknown) =>
+        error instanceof AppError &&
+        error.code === "ENDPOINT_DEVICE_UNSUPPORTED",
+    );
+
+    const readOnlyApp = createApp(
+      { config: endpointServicesConfig(false) },
+      {
+        helperClient: {
+          async call() {
+            throw new Error("must not call helper");
+          },
+          async ping() {
+            return { helper: "mock" };
+          },
+        },
+      },
+    );
+    await assert.rejects(
+      () =>
+        readOnlyApp.callTool("control_server_service", {
+          labId: "campus",
+          device: "Server1",
+          service: "ftp",
+          action: "stop",
+        }),
+      (error: unknown) =>
+        error instanceof AppError &&
+        error.code === "CONFIGURATION_NOT_SAFE",
+    );
+  });
+
+  test("runs structured HTTP requests on a Client and validates URL forms", async () => {
+    const calls: Array<{ action: string; params: Record<string, unknown> }> = [];
+    const app = createApp(
+      { config: endpointServicesConfig(true) },
+      {
+        helperClient: {
+          async call(action, params = {}) {
+            calls.push({ action, params });
+            return {
+              status: "ok",
+              action: "client_request",
+              deviceTitle: "Client1",
+              endpointRole: "client",
+              message: "",
+              elapsedMs: 30,
+              window: endpointWindowEvidence(),
+              controls: {
+                httpTab: true,
+                ftpTab: true,
+                hostInput: false,
+                portInput: false,
+                pathInput: true,
+                usernameInput: false,
+                passwordInput: false,
+                remotePathInput: false,
+                loginButton: false,
+                listButton: false,
+                getButton: false,
+                requestButton: true,
+                outputArea: true,
+              },
+              protocol: "http",
+              requestAction: "request",
+              tabSelected: true,
+              loginInvoked: false,
+              actionInvoked: true,
+              output: "HTTP/1.1 200 OK\r\nServer: ENSP",
+              outputLineCount: 2,
+              changed: true,
+              credentials: null,
+            };
+          },
+          async ping() {
+            return { helper: "mock" };
+          },
+        },
+      },
+    );
+    const result = (await app.callTool("run_client_request", {
+      labId: "campus",
+      device: "Client1",
+      protocol: "http",
+      url: "http://198.18.89.10/index.html",
+    })) as {
+      endpointRole: string;
+      protocol: string;
+      output: string;
+      changed: boolean;
+      actionInvoked: boolean;
+    };
+    assert.equal(result.endpointRole, "client");
+    assert.equal(result.protocol, "http");
+    assert.match(result.output, /200 OK/);
+    assert.equal(result.changed, true);
+    assert.equal(result.actionInvoked, true);
+    assert.deepEqual(calls[0], {
+      action: "endpoint_client_request",
+      params: {
+        deviceTitle: "Client1",
+        endpointRole: "client",
+        protocol: "http",
+        timeoutMs: 20_000,
+        url: "http://198.18.89.10/index.html",
+      },
+    });
+
+    await app.callTool("run_client_request", {
+      labId: "campus",
+      device: "Client1",
+      protocol: "http",
+      host: "198.18.89.10",
+      port: 8080,
+      url: "/health",
+    });
+    assert.deepEqual(calls[1]?.params, {
+      deviceTitle: "Client1",
+      endpointRole: "client",
+      protocol: "http",
+      timeoutMs: 20_000,
+      url: "/health",
+      host: "198.18.89.10",
+      port: 8080,
+    });
+
+    await assert.rejects(
+      () =>
+        app.callTool("run_client_request", {
+          labId: "campus",
+          device: "Client1",
+          protocol: "http",
+          url: "ftp://198.18.89.10/file",
+        }),
+      (error: unknown) =>
+        error instanceof AppError && error.code === "INVALID_ARGUMENT",
+    );
+  });
+
+  test("runs FTP Client actions without exposing credentials in results", async () => {
+    const secret = Buffer.from("c3RhZ2UtMjYtZnRwLXRlc3Q=", "base64").toString(
+      "utf8",
+    );
+    const calls: Array<{ action: string; params: Record<string, unknown> }> = [];
+    const app = createApp(
+      { config: endpointServicesConfig(true) },
+      {
+        helperClient: {
+          async call(action, params = {}) {
+            calls.push({ action, params });
+            const result = {
+              status: "ok",
+              action: "client_request",
+              deviceTitle: "Client1",
+              endpointRole: "client",
+              message: "",
+              elapsedMs: 40,
+              window: endpointWindowEvidence(),
+              controls: {
+                httpTab: true,
+                ftpTab: true,
+                hostInput: true,
+                portInput: true,
+                pathInput: false,
+                usernameInput: true,
+                passwordInput: true,
+                remotePathInput: true,
+                loginButton: true,
+                listButton: true,
+                getButton: true,
+                requestButton: false,
+                outputArea: true,
+              },
+              protocol: "ftp",
+              requestAction: "get",
+              tabSelected: true,
+              loginInvoked: true,
+              actionInvoked: true,
+              output: "226 Transfer complete\r\nPassword=[REDACTED]",
+              outputLineCount: 2,
+              changed: true,
+              credentials: { password: "[REDACTED]" },
+            };
+            return params.username === "stage26-fail-user"
+              ? {
+                  ...result,
+                  status: "verification_failed",
+                  message: "The FTP transfer did not complete.",
+                  output: "Transfer failed",
+                  outputLineCount: 1,
+                  changed: false,
+                }
+              : result;
+          },
+          async ping() {
+            return { helper: "mock" };
+          },
+        },
+      },
+    );
+    const result = (await app.callTool("run_client_request", {
+      labId: "campus",
+      device: "Client1",
+      protocol: "ftp",
+      host: "198.18.89.10",
+      port: 2121,
+      action: "get",
+      username: "stage26-user",
+      password: secret,
+      remotePath: "health.txt",
+    })) as {
+      request: { password: string; remotePath: string; port: number };
+      credentials: { password: string };
+      output: string;
+      status: string;
+    };
+    assert.equal(result.status, "ok");
+    assert.equal(result.request.port, 2121);
+    assert.equal(result.request.password, "[REDACTED]");
+    assert.equal(result.request.remotePath, "health.txt");
+    assert.equal(result.credentials.password, "[REDACTED]");
+    assert.equal(JSON.stringify(result).includes(secret), false);
+    assert.equal(calls[0]?.action, "endpoint_client_request");
+    assert.equal(calls[0]?.params.password, secret);
+
+    await assert.rejects(
+      () =>
+        app.callTool("run_client_request", {
+          labId: "campus",
+          device: "PC1",
+          protocol: "ftp",
+          host: "198.18.89.10",
+          action: "list",
+          username: "stage26-user",
+          password: secret,
+        }),
+      (error: unknown) =>
+        error instanceof AppError &&
+        error.code === "ENDPOINT_DEVICE_UNSUPPORTED",
+    );
+    await assert.rejects(
+      () =>
+        app.callTool("run_client_request", {
+          labId: "campus",
+          device: "Client1",
+          protocol: "ftp",
+          host: "198.18.89.10",
+          action: "get",
+          username: "stage26-fail-user",
+          password: secret,
+          remotePath: "missing.txt",
+        }),
+      (error: unknown) => {
+        assert.ok(error instanceof AppError);
+        assert.equal(error.code, "ENDPOINT_REQUEST_FAILED");
+        assert.equal(JSON.stringify(error.details).includes(secret), false);
+        assert.equal(error.details.password, "[REDACTED]");
+        return true;
+      },
+    );
+  });
+
+  test("reads Server logs without requiring a configuration-enabled lab", async () => {
+    const calls: Array<{ action: string; params: Record<string, unknown> }> = [];
+    const app = createApp(
+      { config: endpointServicesConfig(false) },
+      {
+        helperClient: {
+          async call(action, params = {}) {
+            calls.push({ action, params });
+            return {
+              status: "ok",
+              action: "read_logs",
+              deviceTitle: "Server1",
+              endpointRole: "server",
+              message: "",
+              elapsedMs: 15,
+              window: endpointWindowEvidence(),
+              controls: { logTab: true, outputArea: true },
+              collectionSource: "server_log_tab",
+              tabSelected: true,
+              lines: [
+                "HTTP service started",
+                "Authorization: Bearer [REDACTED]",
+              ],
+              lineCount: 2,
+              truncated: false,
+              redactionApplied: true,
+            };
+          },
+          async ping() {
+            return { helper: "mock" };
+          },
+        },
+      },
+    );
+    const result = (await app.callTool("read_endpoint_logs", {
+      labId: "campus",
+      device: "Server1",
+    })) as {
+      endpointRole: string;
+      collectionSource: string;
+      lines: string[];
+      lineCount: number;
+      redactionApplied: boolean;
+    };
+    assert.equal(result.endpointRole, "server");
+    assert.equal(result.collectionSource, "server_log_tab");
+    assert.deepEqual(result.lines, [
+      "HTTP service started",
+      "Authorization: Bearer [REDACTED]",
+    ]);
+    assert.equal(result.lineCount, 2);
+    assert.equal(result.redactionApplied, true);
+    assert.deepEqual(calls, [
+      {
+        action: "endpoint_read_logs",
+        params: {
+          deviceTitle: "Server1",
+          endpointRole: "server",
+          timeoutMs: 15_000,
+        },
+      },
+    ]);
+    await assert.rejects(
+      () =>
+        app.callTool("read_endpoint_logs", {
+          labId: "campus",
+          device: "PC1",
         }),
       (error: unknown) =>
         error instanceof AppError &&

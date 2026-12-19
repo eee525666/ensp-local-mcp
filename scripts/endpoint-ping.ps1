@@ -1,4 +1,13 @@
+param(
+    [ValidateSet('endpoint_ping')]
+    [string]$Action = 'endpoint_ping'
+)
+
 $ErrorActionPreference = 'Stop'
+try {
+    [Console]::InputEncoding = [Text.UTF8Encoding]::new($false)
+} catch {
+}
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $OutputEncoding = [Console]::OutputEncoding
 

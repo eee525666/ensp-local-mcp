@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { createServer } from "node:net";
 import { describe, test } from "node:test";
 import {
+  type AclRuleTarget,
   HuaweiConsoleClient,
+  aclRuleCommand,
   cleanCommandOutput,
   consumeConfirmationPrompts,
   consumeMorePrompts,
@@ -4757,6 +4759,181 @@ describe("Huawei console parsing", () => {
     assert.equal(unsupportedSequence.sequenceExists, true);
     assert.equal(unsupportedSequence.exists, false);
     assert.equal(unsupportedSequence.rule, null);
+  });
+
+  test("builds, parses, and matches destination-port ACL rules with /32 host wildcards", () => {
+    const target: AclRuleTarget = {
+      aclNumber: 3015,
+      ruleId: 10,
+      action: "permit",
+      protocol: "tcp",
+      source: {
+        type: "network",
+        network: "192.168.1.1",
+        prefixLength: 32,
+      },
+      destination: {
+        type: "network",
+        network: "172.16.1.100",
+        prefixLength: 32,
+      },
+      icmpType: null,
+      destinationPort: 21,
+    };
+
+    assert.equal(
+      aclRuleCommand("add", target),
+      "rule 10 permit tcp source 192.168.1.1 0.0.0.0 destination 172.16.1.100 0.0.0.0 destination-port eq 21",
+    );
+
+    const parsed = parseAclRuleConfiguration(
+      [
+        "acl number 3015",
+        " rule 10 permit tcp source 192.168.1.1 0 destination 172.16.1.100 0 destination-port eq ftp",
+      ].join("\r\n"),
+      "<Huawei>",
+      target,
+    );
+    assert.equal(parsed.exists, true);
+    assert.ok(parsed.rule);
+    assert.equal(parsed.rule.destinationPort, 21);
+    assert.equal(parsed.rule.destinationPortToken, "ftp");
+    assert.equal(parsed.rule.sourceWildcard, "0");
+    assert.equal(parsed.rule.destinationWildcard, "0");
+    assert.equal(
+      aclRuleCommand("restore", target, parsed.rule),
+      "rule 10 permit tcp source 192.168.1.1 0 destination 172.16.1.100 0 destination-port eq ftp",
+    );
+    for (const destinationPort of [0, 65536]) {
+      assert.throws(
+        () => aclRuleCommand("add", { ...target, destinationPort }),
+        (error: unknown) =>
+          error instanceof Error &&
+          "code" in error &&
+          error.code === "INVALID_ARGUMENT",
+      );
+    }
+    assert.throws(
+      () => aclRuleCommand("add", { ...target, protocol: "ip" }),
+      (error: unknown) =>
+        error instanceof Error &&
+        "code" in error &&
+        error.code === "INVALID_ARGUMENT",
+    );
+    for (const protocol of ["ip", "icmp"] as const) {
+      const invalid = parseAclRuleConfiguration(
+        [
+          "acl number 3015",
+          ` rule 10 permit ${protocol} destination-port eq ftp`,
+        ].join("\r\n"),
+        "<Huawei>",
+        { ...target, protocol, icmpType: null },
+      );
+      assert.equal(invalid.sequenceExists, true);
+      assert.equal(invalid.rule, null);
+      assert.equal(invalid.exists, false);
+    }
+  });
+
+  test("normalizes Huawei VRP ACL destination-port aliases", () => {
+    const aliases = [
+      ["ftp-data", 20],
+      ["ftp", 21],
+      ["ssh", 22],
+      ["telnet", 23],
+      ["smtp", 25],
+      ["domain", 53],
+      ["dns", 53],
+      ["tftp", 69],
+      ["www", 80],
+      ["http", 80],
+      ["pop3", 110],
+      ["ntp", 123],
+      ["snmp", 161],
+      ["snmptrap", 162],
+      ["bgp", 179],
+      ["https", 443],
+      ["syslog", 514],
+    ] as const;
+    for (const [token, destinationPort] of aliases) {
+      const target: AclRuleTarget = {
+        aclNumber: 3015,
+        ruleId: 10,
+        action: "permit",
+        protocol: "tcp",
+        source: { type: "any", network: null, prefixLength: null },
+        destination: null,
+        icmpType: null,
+        destinationPort,
+      };
+      const parsed = parseAclRuleConfiguration(
+        [
+          "acl number 3015",
+          ` rule 10 permit tcp destination-port eq ${token}`,
+        ].join("\r\n"),
+        "<Huawei>",
+        target,
+      );
+      assert.equal(parsed.exists, true, token);
+      assert.equal(parsed.rule?.destinationPort, destinationPort, token);
+      assert.equal(parsed.rule?.destinationPortToken, token, token);
+    }
+  });
+
+  test("parses mixed Basic and Advanced ACL blocks from display acl all", () => {
+    const output = [
+      "Basic ACL 2000, 2 rules",
+      "Acl's step is 5",
+      " rule 5 permit source 192.168.1.0 0.0.0.255",
+      " rule 10 deny",
+      "Advanced ACL 3015, 7 rules",
+      "Acl's step is 5",
+      " rule 5 permit icmp source 192.168.1.1 0 destination 172.16.1.100 0 icmp-type echo",
+      " rule 10 permit tcp source 192.168.1.1 0 destination 172.16.1.100 0 destination-port eq ftp",
+      " rule 15 permit tcp source 192.168.1.2 0 destination 172.16.1.100 0 destination-port eq www",
+      " rule 20 permit udp source 192.168.1.0 0.0.0.255 destination 172.16.1.0 0.0.0.255 destination-port eq dns",
+      " rule 25 deny tcp source 192.168.1.3 0 destination 172.16.1.0 0.0.0.255 destination-port eq telnet",
+      " rule 30 permit ip",
+      " rule 35 deny ip source any destination any",
+    ].join("\r\n");
+    const parsed = parseAclTable(output);
+    assert.equal(parsed.kind, "acl");
+    assert.equal(parsed.aclCount, 2);
+    assert.equal(parsed.acls[0]?.aclNumber, 2000);
+    assert.equal(parsed.acls[0]?.type, "basic");
+    assert.equal(parsed.acls[0]?.ruleCount, 2);
+    assert.equal(parsed.acls[0]?.rules.length, 2);
+    assert.equal(parsed.acls[0]?.rules[0]?.protocol, "ip");
+    assert.equal(parsed.acls[0]?.rules[0]?.sourceNetwork, "192.168.1.0");
+
+    const advanced = parsed.acls[1];
+    assert.equal(advanced?.aclNumber, 3015);
+    assert.equal(advanced?.type, "advanced");
+    assert.equal(advanced?.ruleCount, 7);
+    assert.equal(advanced?.rules.length, 7);
+    assert.equal(advanced?.rules[0]?.protocol, "icmp");
+    assert.equal(advanced?.rules[0]?.icmpType, "echo");
+    assert.equal(advanced?.rules[0]?.sourceWildcard, "0");
+    assert.equal(advanced?.rules[0]?.destinationWildcard, "0");
+    assert.equal(advanced?.rules[1]?.destinationPort, 21);
+    assert.equal(advanced?.rules[1]?.destinationPortToken, "ftp");
+    assert.equal(advanced?.rules[2]?.destinationPort, 80);
+    assert.equal(advanced?.rules[2]?.destinationPortToken, "www");
+    assert.equal(advanced?.rules[3]?.protocol, "udp");
+    assert.equal(advanced?.rules[3]?.destinationPort, 53);
+    assert.equal(advanced?.rules[4]?.action, "deny");
+    assert.equal(advanced?.rules[4]?.destinationPort, 23);
+    assert.equal(advanced?.rules[5]?.protocol, "ip");
+    assert.equal(advanced?.rules[6]?.action, "deny");
+    assert.equal(advanced?.rules[6]?.sourceNetwork, null);
+
+    const facts = parseConsoleFacts("acl", output) as unknown as {
+      aclCount: number;
+      acls: Array<{ ruleCount: number; type: string }>;
+    };
+    assert.equal(facts.aclCount, 2);
+    assert.equal(facts.acls[1]?.ruleCount, 7);
+    assert.equal(facts.acls[1]?.type, "advanced");
   });
 
   test("parses directional interface traffic-filter bindings", () => {

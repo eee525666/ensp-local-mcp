@@ -16,9 +16,13 @@ export const helperActionSchema = z.enum([
   "start_lab",
   "get_operation",
   "endpoint_ping",
+  "endpoint_open_window",
   "endpoint_inspect",
   "endpoint_configure_ipv4",
   "endpoint_connect_wlan",
+  "endpoint_server_service",
+  "endpoint_client_request",
+  "endpoint_read_logs",
   "shutdown",
 ]);
 
@@ -59,6 +63,25 @@ const endpointTitleSchema = z
   .min(1)
   .max(128)
   .regex(/^[^\u0000-\u001F\u007F]+$/, "must not contain control characters");
+
+export const endpointCanvasPositionSchema = z
+  .object({
+    x: z.number().finite().min(-1_000_000).max(1_000_000),
+    y: z.number().finite().min(-1_000_000).max(1_000_000),
+  })
+  .strict();
+
+export const endpointOpenWindowParamsSchema = z
+  .object({
+    deviceTitle: endpointTitleSchema,
+    canvasPosition: endpointCanvasPositionSchema.nullable(),
+    timeoutMs: z.number().int().min(3_000).max(30_000).default(15_000),
+  })
+  .strict();
+
+export type EndpointOpenWindowParams = z.infer<
+  typeof endpointOpenWindowParamsSchema
+>;
 
 export const endpointInspectParamsSchema = z
   .object({
@@ -215,6 +238,189 @@ export type EndpointConnectWlanParams = z.infer<
   typeof endpointConnectWlanParamsSchema
 >;
 
+export const endpointRoleSchema = z.enum(["server", "client"]);
+export type EndpointRole = z.infer<typeof endpointRoleSchema>;
+
+export const endpointServerServiceParamsSchema = z
+  .object({
+    deviceTitle: endpointTitleSchema,
+    endpointRole: z.literal("server"),
+    service: z.enum(["http", "ftp"]),
+    action: z.enum(["start", "stop"]),
+    timeoutMs: z.number().int().min(5_000).max(60_000).default(20_000),
+  })
+  .strict();
+
+export type EndpointServerServiceParams = z.infer<
+  typeof endpointServerServiceParamsSchema
+>;
+
+const endpointHostSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(253)
+  .regex(
+    /^[A-Za-z0-9.-]+$/,
+    "host must contain only letters, digits, dots, and hyphens",
+  )
+  .refine(
+    (host) =>
+      !host.startsWith(".") &&
+      !host.endsWith(".") &&
+      !host.includes("..") &&
+      !host.split(".").some((label) => label === "" || label.startsWith("-") || label.endsWith("-")),
+    "host must be a dotted hostname or IPv4 address",
+  );
+
+const endpointUrlSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(2_048)
+  .regex(/^[^\s\u0000-\u001F\u007F]+$/, "url must not contain whitespace or control characters")
+  .refine(
+    (value) => /^http:\/\//i.test(value) || value.startsWith("/"),
+    "url must be an http:// URL or an absolute path beginning with /",
+  );
+
+const endpointTextSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(1_024)
+  .regex(/^[^\u0000-\u001F\u007F]+$/, "must not contain control characters");
+
+const endpointSecretSchema = z
+  .string()
+  .min(1)
+  .max(128)
+  .regex(/^[^\u0000-\u001F\u007F]+$/, "password must not contain control characters");
+
+export const endpointClientRequestParamsSchema = z
+  .object({
+    deviceTitle: endpointTitleSchema,
+    endpointRole: z.literal("client"),
+    protocol: z.enum(["http", "ftp"]),
+    url: endpointUrlSchema.optional(),
+    host: endpointHostSchema.optional(),
+    port: z.number().int().min(1).max(65_535).optional(),
+    action: z.enum(["login", "list", "get"]).optional(),
+    username: endpointTextSchema.optional(),
+    password: endpointSecretSchema.optional(),
+    remotePath: endpointTextSchema.optional(),
+    timeoutMs: z.number().int().min(5_000).max(60_000).default(20_000),
+  })
+  .strict()
+  .superRefine((value, context) => {
+    if (value.protocol === "http") {
+      if (value.url === undefined) {
+        context.addIssue({
+          code: "custom",
+          path: ["url"],
+          message: "url is required for HTTP requests.",
+        });
+      } else if (/^http:\/\//i.test(value.url)) {
+        let parsed: URL | null = null;
+        try {
+          parsed = new URL(value.url);
+        } catch {
+          parsed = null;
+        }
+        if (
+          parsed === null ||
+          parsed.protocol !== "http:" ||
+          parsed.hostname.length === 0 ||
+          parsed.username.length > 0 ||
+          parsed.password.length > 0
+        ) {
+          context.addIssue({
+            code: "custom",
+            path: ["url"],
+            message: "url must be a valid http:// URL without embedded credentials.",
+          });
+        }
+        if (value.host !== undefined || value.port !== undefined) {
+          context.addIssue({
+            code: "custom",
+            path: ["host"],
+            message: "host and port must be omitted when url is an absolute HTTP URL.",
+          });
+        }
+      } else if (value.host === undefined) {
+        context.addIssue({
+          code: "custom",
+          path: ["host"],
+          message: "host is required when url is an absolute path.",
+        });
+      }
+      for (const field of ["action", "username", "password", "remotePath"] as const) {
+        if (value[field] !== undefined) {
+          context.addIssue({
+            code: "custom",
+            path: [field],
+            message: `${field} must be omitted for HTTP requests.`,
+          });
+        }
+      }
+      return;
+    }
+
+    for (const field of ["username", "password", "action"] as const) {
+      if (value[field] === undefined) {
+        context.addIssue({
+          code: "custom",
+          path: [field],
+          message: `${field} is required for FTP requests.`,
+        });
+      }
+    }
+    if (value.host === undefined) {
+      context.addIssue({
+        code: "custom",
+        path: ["host"],
+        message: "host is required for FTP requests.",
+      });
+    }
+    if (value.action !== undefined && value.action !== "get" && value.remotePath !== undefined) {
+      context.addIssue({
+        code: "custom",
+        path: ["remotePath"],
+        message: "remotePath is only valid for FTP action=get.",
+      });
+    }
+    if (value.action === "get" && value.remotePath === undefined) {
+      context.addIssue({
+        code: "custom",
+        path: ["remotePath"],
+        message: "remotePath is required for FTP action=get.",
+      });
+    }
+    if (value.url !== undefined) {
+      context.addIssue({
+        code: "custom",
+        path: ["url"],
+        message: "url must be omitted for FTP requests.",
+      });
+    }
+  });
+
+export type EndpointClientRequestParams = z.infer<
+  typeof endpointClientRequestParamsSchema
+>;
+
+export const endpointReadLogsParamsSchema = z
+  .object({
+    deviceTitle: endpointTitleSchema,
+    endpointRole: endpointRoleSchema,
+    timeoutMs: z.number().int().min(3_000).max(30_000).default(15_000),
+  })
+  .strict();
+
+export type EndpointReadLogsParams = z.infer<
+  typeof endpointReadLogsParamsSchema
+>;
+
 export const helperRequestSchema = z
   .object({
     protocol: z.literal("ensp-local-mcp"),
@@ -226,16 +432,28 @@ export const helperRequestSchema = z
   })
   .strict()
   .superRefine((request, context) => {
-    const schema =
-      request.action === "endpoint_ping"
-        ? endpointPingParamsSchema
-        : request.action === "endpoint_inspect"
-          ? endpointInspectParamsSchema
-          : request.action === "endpoint_configure_ipv4"
-            ? endpointConfigureIpv4ParamsSchema
-            : request.action === "endpoint_connect_wlan"
-              ? endpointConnectWlanParamsSchema
-              : null;
+    const schema = (() => {
+      switch (request.action) {
+        case "endpoint_ping":
+          return endpointPingParamsSchema;
+        case "endpoint_open_window":
+          return endpointOpenWindowParamsSchema;
+        case "endpoint_inspect":
+          return endpointInspectParamsSchema;
+        case "endpoint_configure_ipv4":
+          return endpointConfigureIpv4ParamsSchema;
+        case "endpoint_connect_wlan":
+          return endpointConnectWlanParamsSchema;
+        case "endpoint_server_service":
+          return endpointServerServiceParamsSchema;
+        case "endpoint_client_request":
+          return endpointClientRequestParamsSchema;
+        case "endpoint_read_logs":
+          return endpointReadLogsParamsSchema;
+        default:
+          return null;
+      }
+    })();
     if (schema === null) {
       return;
     }

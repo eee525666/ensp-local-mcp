@@ -3,18 +3,28 @@ import { resolve } from "node:path";
 import { z } from "zod";
 import { AppError } from "./errors.js";
 import {
+  endpointClientRequestParamsSchema,
   endpointConfigureIpv4ParamsSchema,
   endpointConnectWlanParamsSchema,
   endpointInspectParamsSchema,
   endpointPingParamsSchema,
+  endpointReadLogsParamsSchema,
+  endpointServerServiceParamsSchema,
+  type EndpointClientRequestParams,
   type EndpointConfigureIpv4Params,
   type EndpointConnectWlanParams,
   type EndpointInspectParams,
   type EndpointPingParams,
+  type EndpointReadLogsParams,
+  type EndpointServerServiceParams,
 } from "./helper-protocol.js";
 
 const MAX_WORKER_STDOUT_BYTES = 2 * 1024 * 1024;
 const MAX_WORKER_STDERR_BYTES = 64 * 1024;
+
+export function encodePowerShellWorkerJson(value: unknown): string {
+  return Buffer.from(JSON.stringify(value), "utf8").toString("base64");
+}
 
 export const endpointPingWorkerResultSchema = z
   .object({
@@ -142,6 +152,131 @@ export type EndpointControlWorkerResult = z.infer<
   typeof endpointControlWorkerResultSchema
 >;
 
+const endpointServiceWorkerStatusSchema = z.enum([
+  "ok",
+  "window_not_found",
+  "gui_unsupported",
+  "verification_failed",
+  "error",
+]);
+
+const endpointServiceStateSchema = z.enum(["running", "stopped", "unknown"]);
+
+const endpointServerServiceControlsSchema = z
+  .object({
+    httpTab: z.boolean(),
+    ftpTab: z.boolean(),
+    startButton: z.boolean(),
+    stopButton: z.boolean(),
+    statusRegion: z.boolean(),
+  })
+  .strict();
+
+export const endpointServerServiceWorkerResultSchema = z
+  .object({
+    status: endpointServiceWorkerStatusSchema,
+    action: z.literal("server_service"),
+    deviceTitle: z.string(),
+    endpointRole: z.literal("server"),
+    message: z.string(),
+    elapsedMs: z.number().int().nonnegative(),
+    window: endpointWindowEvidenceSchema,
+    controls: endpointServerServiceControlsSchema,
+    service: z.enum(["http", "ftp"]),
+    requestedAction: z.enum(["start", "stop"]),
+    tabSelected: z.boolean(),
+    beforeState: endpointServiceStateSchema,
+    afterState: endpointServiceStateSchema,
+    invoked: z.boolean(),
+    changed: z.boolean(),
+  })
+  .strict();
+
+const endpointClientRequestControlsSchema = z
+  .object({
+    httpTab: z.boolean(),
+    ftpTab: z.boolean(),
+    hostInput: z.boolean(),
+    portInput: z.boolean(),
+    pathInput: z.boolean(),
+    usernameInput: z.boolean(),
+    passwordInput: z.boolean(),
+    remotePathInput: z.boolean(),
+    loginButton: z.boolean(),
+    listButton: z.boolean(),
+    getButton: z.boolean(),
+    requestButton: z.boolean(),
+    outputArea: z.boolean(),
+  })
+  .strict();
+
+export const endpointClientRequestWorkerResultSchema = z
+  .object({
+    status: endpointServiceWorkerStatusSchema,
+    action: z.literal("client_request"),
+    deviceTitle: z.string(),
+    endpointRole: z.literal("client"),
+    message: z.string(),
+    elapsedMs: z.number().int().nonnegative(),
+    window: endpointWindowEvidenceSchema,
+    controls: endpointClientRequestControlsSchema,
+    protocol: z.enum(["http", "ftp"]),
+    requestAction: z.enum(["request", "login", "list", "get"]),
+    tabSelected: z.boolean(),
+    loginInvoked: z.boolean(),
+    actionInvoked: z.boolean(),
+    output: z.string().max(16_000),
+    outputLineCount: z.number().int().nonnegative(),
+    changed: z.boolean(),
+    credentials: z
+      .object({
+        password: z.literal("[REDACTED]"),
+      })
+      .strict()
+      .nullable(),
+  })
+  .strict();
+
+const endpointLogsControlsSchema = z
+  .object({
+    logTab: z.boolean(),
+    outputArea: z.boolean(),
+  })
+  .strict();
+
+export const endpointLogsWorkerResultSchema = z
+  .object({
+    status: endpointServiceWorkerStatusSchema,
+    action: z.literal("read_logs"),
+    deviceTitle: z.string(),
+    endpointRole: z.enum(["server", "client"]),
+    message: z.string(),
+    elapsedMs: z.number().int().nonnegative(),
+    window: endpointWindowEvidenceSchema,
+    controls: endpointLogsControlsSchema,
+    collectionSource: z.enum(["server_log_tab", "client_output"]),
+    tabSelected: z.boolean(),
+    lines: z.array(z.string().max(4_000)).max(200),
+    lineCount: z.number().int().nonnegative(),
+    truncated: z.boolean(),
+    redactionApplied: z.boolean(),
+  })
+  .strict();
+
+export type EndpointServerServiceWorkerResult = z.infer<
+  typeof endpointServerServiceWorkerResultSchema
+>;
+export type EndpointClientRequestWorkerResult = z.infer<
+  typeof endpointClientRequestWorkerResultSchema
+>;
+export type EndpointLogsWorkerResult = z.infer<
+  typeof endpointLogsWorkerResultSchema
+>;
+export type EndpointServiceWorkerResult =
+  | EndpointServerServiceWorkerResult
+  | EndpointClientRequestWorkerResult
+  | EndpointLogsWorkerResult;
+
 export type EndpointControlWorkerRequest =
   | {
       action: "endpoint_inspect";
@@ -154,6 +289,20 @@ export type EndpointControlWorkerRequest =
   | {
       action: "endpoint_connect_wlan";
       params: EndpointConnectWlanParams;
+    };
+
+export type EndpointServiceWorkerRequest =
+  | {
+      action: "endpoint_server_service";
+      params: EndpointServerServiceParams;
+    }
+  | {
+      action: "endpoint_client_request";
+      params: EndpointClientRequestParams;
+    }
+  | {
+      action: "endpoint_read_logs";
+      params: EndpointReadLogsParams;
     };
 
 export interface EndpointPingObservation {
@@ -292,11 +441,38 @@ export function parseEndpointPingOutput(
   };
 }
 
-function redactSecretText(text: string, secret: string | undefined): string {
+export function redactEndpointSecretText(
+  text: string,
+  secret: string | undefined,
+): string {
   if (!secret) {
     return text;
   }
   return text.split(secret).join("[REDACTED]");
+}
+
+export function redactEndpointSecretValue(
+  value: unknown,
+  secret: string | undefined,
+): unknown {
+  if (!secret) {
+    return value;
+  }
+  if (typeof value === "string") {
+    return redactEndpointSecretText(value, secret);
+  }
+  if (Array.isArray(value)) {
+    return value.map((entry) => redactEndpointSecretValue(entry, secret));
+  }
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>).map(([key, entry]) => [
+        key,
+        redactEndpointSecretValue(entry, secret),
+      ]),
+    );
+  }
+  return value;
 }
 
 function endpointControlFailureCode(
@@ -372,6 +548,8 @@ export async function runEndpointControlWorker(
         "Bypass",
         "-File",
         scriptPath,
+        "-Action",
+        request.action,
       ],
       {
         cwd: serviceRoot,
@@ -420,7 +598,7 @@ export async function runEndpointControlWorker(
             "The endpoint GUI worker did not finish within its deadline.",
             {
               deviceTitle: request.params.deviceTitle,
-              outputExcerpt: redactSecretText(stdout, secret).slice(0, 4_000),
+              outputExcerpt: redactEndpointSecretText(stdout, secret).slice(0, 4_000),
             },
           ),
         );
@@ -433,7 +611,7 @@ export async function runEndpointControlWorker(
             "The endpoint GUI worker failed.",
             {
               exitCode: code,
-              stderrExcerpt: redactSecretText(stderr, secret).slice(0, 4_000),
+              stderrExcerpt: redactEndpointSecretText(stderr, secret).slice(0, 4_000),
             },
           ),
         );
@@ -450,7 +628,7 @@ export async function runEndpointControlWorker(
             endpointControlFailureCode(request.action),
             "The endpoint GUI worker returned no result.",
             {
-              stderrExcerpt: redactSecretText(stderr, secret).slice(0, 4_000),
+              stderrExcerpt: redactEndpointSecretText(stderr, secret).slice(0, 4_000),
             },
           ),
         );
@@ -465,7 +643,7 @@ export async function runEndpointControlWorker(
             endpointControlFailureCode(request.action),
             "The endpoint GUI worker returned invalid JSON.",
             {
-              stdoutExcerpt: redactSecretText(line, secret).slice(0, 4_000),
+              stdoutExcerpt: redactEndpointSecretText(line, secret).slice(0, 4_000),
             },
             { cause: error },
           ),
@@ -490,7 +668,7 @@ export async function runEndpointControlWorker(
       }
       finish(undefined, result.data);
     });
-    child.stdin.end(`${JSON.stringify(request)}\n`);
+    child.stdin.end(`${encodePowerShellWorkerJson(request)}\n`);
   });
 }
 
@@ -527,6 +705,8 @@ export async function runEndpointPingWorker(
         "Bypass",
         "-File",
         scriptPath,
+        "-Action",
+        "endpoint_ping",
       ],
       {
         cwd: serviceRoot,
@@ -564,6 +744,7 @@ export async function runEndpointPingWorker(
         stderr = stderr.slice(0, MAX_WORKER_STDERR_BYTES);
       }
     });
+    child.stdin.end();
     child.once("error", (error) => {
       finish(
         new AppError(
@@ -649,5 +830,225 @@ export async function runEndpointPingWorker(
       }
       finish(undefined, result.data);
     });
+  });
+}
+
+function parseEndpointServiceWorkerRequest(
+  request: EndpointServiceWorkerRequest,
+): EndpointServiceWorkerRequest {
+  switch (request.action) {
+    case "endpoint_server_service":
+      return {
+        action: request.action,
+        params: endpointServerServiceParamsSchema.parse(request.params),
+      };
+    case "endpoint_client_request":
+      return {
+        action: request.action,
+        params: endpointClientRequestParamsSchema.parse(request.params),
+      };
+    case "endpoint_read_logs":
+      return {
+        action: request.action,
+        params: endpointReadLogsParamsSchema.parse(request.params),
+      };
+  }
+}
+
+function endpointServiceFailureCode(
+  action: EndpointServiceWorkerRequest["action"],
+):
+  | "ENDPOINT_SERVICE_FAILED"
+  | "ENDPOINT_REQUEST_FAILED"
+  | "ENDPOINT_LOG_FAILED" {
+  if (action === "endpoint_server_service") {
+    return "ENDPOINT_SERVICE_FAILED";
+  }
+  if (action === "endpoint_client_request") {
+    return "ENDPOINT_REQUEST_FAILED";
+  }
+  return "ENDPOINT_LOG_FAILED";
+}
+
+function parseEndpointServiceWorkerResult(
+  action: EndpointServiceWorkerRequest["action"],
+  rawResult: unknown,
+  secret: string | undefined,
+): EndpointServiceWorkerResult {
+  const sanitized = redactEndpointSecretValue(rawResult, secret);
+  const parsed =
+    action === "endpoint_server_service"
+      ? endpointServerServiceWorkerResultSchema.safeParse(sanitized)
+      : action === "endpoint_client_request"
+        ? endpointClientRequestWorkerResultSchema.safeParse(sanitized)
+        : endpointLogsWorkerResultSchema.safeParse(sanitized);
+  if (!parsed.success) {
+    throw new AppError(
+      endpointServiceFailureCode(action),
+      "The endpoint service worker returned an invalid result.",
+      {
+        issues: parsed.error.issues.map((issue) => ({
+          path: issue.path.join("."),
+          message: issue.message,
+        })),
+      },
+    );
+  }
+  return parsed.data;
+}
+
+export async function runEndpointServiceWorker(
+  serviceRoot: string,
+  rawRequest: EndpointServiceWorkerRequest,
+): Promise<EndpointServiceWorkerResult> {
+  const request = parseEndpointServiceWorkerRequest(rawRequest);
+  const secret =
+    request.action === "endpoint_client_request"
+      ? request.params.password
+      : undefined;
+  const scriptPath = resolve(serviceRoot, "scripts", "endpoint-services.ps1");
+  return new Promise<EndpointServiceWorkerResult>((resolvePromise, reject) => {
+    let settled = false;
+    let stdout = "";
+    let stderr = "";
+    let timedOut = false;
+    let killTimer: NodeJS.Timeout | undefined;
+    const failureCode = endpointServiceFailureCode(request.action);
+    const finish = (
+      error?: Error,
+      value?: EndpointServiceWorkerResult,
+    ): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(killTimer);
+      if (error) {
+        reject(error);
+      } else if (value !== undefined) {
+        resolvePromise(value);
+      }
+    };
+    const child = spawn(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        scriptPath,
+        "-Action",
+        request.action,
+      ],
+      {
+        cwd: serviceRoot,
+        windowsHide: true,
+      },
+    );
+    killTimer = setTimeout(() => {
+      timedOut = true;
+      child.kill();
+    }, request.params.timeoutMs + 20_000);
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      stdout += chunk;
+      if (Buffer.byteLength(stdout, "utf8") > MAX_WORKER_STDOUT_BYTES) {
+        child.kill();
+        finish(
+          new AppError(
+            failureCode,
+            "The endpoint service worker exceeded the output limit.",
+          ),
+        );
+      }
+    });
+    child.stderr.on("data", (chunk: string) => {
+      stderr += chunk;
+      if (Buffer.byteLength(stderr, "utf8") > MAX_WORKER_STDERR_BYTES) {
+        stderr = stderr.slice(0, MAX_WORKER_STDERR_BYTES);
+      }
+    });
+    child.once("error", (error) => {
+      finish(
+        new AppError(
+          failureCode,
+          "Could not start the elevated endpoint service worker.",
+          { reason: "spawn_failed" },
+          { cause: error },
+        ),
+      );
+    });
+    child.once("close", (code) => {
+      if (timedOut) {
+        finish(
+          new AppError(
+            failureCode,
+            "The endpoint service worker did not finish within its deadline.",
+            {
+              deviceTitle: request.params.deviceTitle,
+              outputExcerpt: redactEndpointSecretText(stdout, secret).slice(0, 4_000),
+            },
+          ),
+        );
+        return;
+      }
+      if (code !== 0) {
+        finish(
+          new AppError(
+            failureCode,
+            "The endpoint service worker failed.",
+            {
+              exitCode: code,
+              stderrExcerpt: redactEndpointSecretText(stderr, secret).slice(0, 4_000),
+            },
+          ),
+        );
+        return;
+      }
+      const line = stdout
+        .trim()
+        .split(/\r?\n/)
+        .filter((entry) => entry.trim() !== "")
+        .at(-1);
+      if (line === undefined) {
+        finish(
+          new AppError(
+            failureCode,
+            "The endpoint service worker returned no result.",
+            {
+              stderrExcerpt: redactEndpointSecretText(stderr, secret).slice(0, 4_000),
+            },
+          ),
+        );
+        return;
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(line) as unknown;
+      } catch (error) {
+        finish(
+          new AppError(
+            failureCode,
+            "The endpoint service worker returned invalid JSON.",
+            {
+              stdoutExcerpt: redactEndpointSecretText(line, secret).slice(0, 4_000),
+            },
+            { cause: error },
+          ),
+        );
+        return;
+      }
+      try {
+        finish(
+          undefined,
+          parseEndpointServiceWorkerResult(request.action, parsed, secret),
+        );
+      } catch (error) {
+        finish(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
+    child.stdin.end(`${encodePowerShellWorkerJson(request)}\n`);
   });
 }
