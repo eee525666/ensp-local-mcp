@@ -870,21 +870,21 @@ function endpointServiceFailureCode(
   return "ENDPOINT_LOG_FAILED";
 }
 
-function parseEndpointServiceWorkerResult(
-  action: EndpointServiceWorkerRequest["action"],
+export function parseEndpointServiceWorkerResult(
+  request: EndpointServiceWorkerRequest,
   rawResult: unknown,
   secret: string | undefined,
 ): EndpointServiceWorkerResult {
   const sanitized = redactEndpointSecretValue(rawResult, secret);
   const parsed =
-    action === "endpoint_server_service"
+    request.action === "endpoint_server_service"
       ? endpointServerServiceWorkerResultSchema.safeParse(sanitized)
-      : action === "endpoint_client_request"
+      : request.action === "endpoint_client_request"
         ? endpointClientRequestWorkerResultSchema.safeParse(sanitized)
         : endpointLogsWorkerResultSchema.safeParse(sanitized);
   if (!parsed.success) {
     throw new AppError(
-      endpointServiceFailureCode(action),
+      endpointServiceFailureCode(request.action),
       "The endpoint service worker returned an invalid result.",
       {
         issues: parsed.error.issues.map((issue) => ({
@@ -894,7 +894,34 @@ function parseEndpointServiceWorkerResult(
       },
     );
   }
-  return parsed.data;
+  const result = parsed.data;
+  if (request.action === "endpoint_client_request") {
+    if (result.action !== "client_request") {
+      throw new AppError(
+        "ENDPOINT_REQUEST_FAILED",
+        "The endpoint service worker returned a mismatched action.",
+      );
+    }
+    const expectedRequestAction =
+      request.params.protocol === "http" ? "request" : request.params.action;
+    if (
+      expectedRequestAction === undefined ||
+      result.protocol !== request.params.protocol ||
+      result.requestAction !== expectedRequestAction
+    ) {
+      throw new AppError(
+        "ENDPOINT_REQUEST_FAILED",
+        "The endpoint service worker returned a mismatched Client protocol or request action.",
+        {
+          requestedProtocol: request.params.protocol,
+          returnedProtocol: result.protocol,
+          requestedRequestAction: expectedRequestAction ?? null,
+          returnedRequestAction: result.requestAction,
+        },
+      );
+    }
+  }
+  return result;
 }
 
 export async function runEndpointServiceWorker(
@@ -1043,7 +1070,7 @@ export async function runEndpointServiceWorker(
       try {
         finish(
           undefined,
-          parseEndpointServiceWorkerResult(request.action, parsed, secret),
+          parseEndpointServiceWorkerResult(request, parsed, secret),
         );
       } catch (error) {
         finish(error instanceof Error ? error : new Error(String(error)));

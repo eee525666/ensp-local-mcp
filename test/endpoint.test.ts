@@ -12,6 +12,7 @@ import {
   endpointServerServiceWorkerResultSchema,
   encodePowerShellWorkerJson,
   parseEndpointPingOutput,
+  parseEndpointServiceWorkerResult,
   runEndpointControlWorker,
   runEndpointPingWorker,
   runEndpointServiceWorker,
@@ -133,7 +134,10 @@ describe("eNSP endpoint ping parsing", () => {
     assert.match(script, /RichEdit20W/);
     assert.match(script, /RICHEDIT50W/);
     assert.match(script, /FindVisibleConsoleControl/);
-    assert.match(script, /eNSP_PCServer/);
+    assert.match(
+      script,
+      /Get-Process -Name 'eNSP_Client', 'eNSP_PCServer', 'eNSP_PCClient'/,
+    );
     assert.match(script, /IsWindowVisible/);
     assert.doesNotMatch(script, /0x00C2|EM_REPLACESEL/);
     assert.match(script, /SendMessage\(control, 0x0102,/);
@@ -217,7 +221,10 @@ describe("eNSP endpoint ping parsing", () => {
     assert.doesNotMatch(script, /[^\x00-\x7F]/);
     assert.doesNotMatch(script, /SetCursorPos|mouse_event|Invoke-Expression|Start-Process|cmd\.exe/i);
     assert.match(script, /\[Console\]::In\.ReadToEnd\(\)/);
-    assert.match(script, /Get-Process -Name 'eNSP_Client', 'eNSP_PCServer'/);
+    assert.match(
+      script,
+      /Get-Process -Name 'eNSP_Client', 'eNSP_PCServer', 'eNSP_PCClient'/,
+    );
     assert.match(script, /Find-ControlById -Id 1004/);
     assert.match(script, /Find-ControlById -Id 1005/);
     assert.match(script, /Find-ControlById -Id 1006/);
@@ -241,9 +248,37 @@ describe("eNSP endpoint ping parsing", () => {
       script,
       /SetCursorPos|mouse_event|SendInput|Invoke-Expression|Start-Process|cmd\.exe|TCM_GETITEMRECT|GetTabRect/i,
     );
-    assert.match(script, /Get-Process -Name 'eNSP_Client', 'eNSP_PCServer'/);
+    assert.match(
+      script,
+      /Get-Process -Name 'eNSP_Client', 'eNSP_PCServer', 'eNSP_PCClient'/,
+    );
     assert.match(script, /ShowWindow\(\$window, 9\)/);
-    assert.match(script, /TCM_SETCURSEL/);
+    assert.doesNotMatch(script, /TCM_SETCURSEL|0x130E/);
+    assert.match(script, /Select-UiaSelectionByPatterns/);
+    assert.match(script, /GetTabCountValue/);
+    assert.match(script, /GetClientWidthValue/);
+    assert.match(script, /ClickControlPoint/);
+    assert.match(script, /0x0201/);
+    assert.match(script, /0x0202/);
+    assert.match(script, /\\u670d\\u52a1\\u5668\\u4fe1\\u606f/);
+    assert.match(script, /\\u5ba2\\u6237\\u7aef/);
+    assert.match(script, /\\u65e5\\u5fd7\\u4fe1\\u606f/);
+    assert.match(script, /Find-NativeControlHandle -Id 163/);
+    assert.match(script, /Test-VisibleButtonIdText -Id 1010/);
+    assert.match(script, /Test-VisibleButtonIdText -Id 3010/);
+    assert.match(script, /Find-NativeControlHandle -Id 1006/);
+    assert.match(script, /Find-NativeControlHandle -Id 3007/);
+    assert.match(script, /Find-NativeControlHandle -Id 4000/);
+    assert.match(script, /Find-NativeControlHandle -Id 4001/);
+    assert.match(script, /Find-NativeControlHandle -Id 4003/);
+    assert.match(script, /Find-NativeControlHandle -Id 7001/);
+    assert.match(script, /Find-NativeControlHandle -Id 7002/);
+    assert.match(script, /Find-NativeControlHandle -Id 7003/);
+    assert.match(script, /Find-NativeControlHandle -Id 7004/);
+    assert.match(script, /Find-NativeControlHandle -Id 7011/);
+    assert.match(script, /Find-NativeControlHandle -Id 7012/);
+    assert.match(script, /Find-NativeControlHandle -Id 7031/);
+    assert.match(script, /Find-NativeControlHandle -Id 7101/);
     assert.match(script, /BM_CLICK/);
     assert.match(script, /WM_SETTEXT/);
     assert.match(script, /SelectionItemPattern/);
@@ -292,6 +327,72 @@ describe("eNSP endpoint ping parsing", () => {
     assert.match(powershell.stdout, /AST_OK/);
   });
 
+  test("recognizes visible Server service pages when UIA exposes no descendants", async () => {
+    const scriptPath = resolve(serviceRoot, "scripts", "endpoint-services.ps1");
+    const script = await readFile(scriptPath, "utf8");
+    assert.match(script, /function Test-VisibleServiceControls/);
+    assert.match(
+      script,
+      /\$ids = if \(\$Service -eq 'http'\) \{\s+@\(3010, 3007, 3012\)\s+\} else \{\s+@\(1010, 1006, 1015\)\s+\}/,
+    );
+    assert.match(
+      script,
+      /Find-NativeControlHandle -Id \$id -Classes @\('Button'\) -VisibleOnly/,
+    );
+    const testServicePageStart = script.indexOf("function Test-ServicePage");
+    const testServicePageEnd = script.indexOf(
+      "function Select-ServiceTab",
+      testServicePageStart,
+    );
+    assert.notEqual(testServicePageStart, -1);
+    assert.ok(testServicePageEnd > testServicePageStart);
+    const testServicePage = script.slice(
+      testServicePageStart,
+      testServicePageEnd,
+    );
+    assert.match(
+      testServicePage,
+      /Test-VisibleServiceControls -Service \$Service/,
+    );
+    assert.match(script, /Select-ListBoxItemByScan -ListId 163/);
+    assert.doesNotMatch(script, /stage28Probe|\$probe[A-Z]/);
+  });
+
+  test("keeps all four endpoint workers ASCII-only and Windows PowerShell 5.1 parseable", async () => {
+    const scriptPaths = [
+      "endpoint-control.ps1",
+      "endpoint-open-window.ps1",
+      "endpoint-ping.ps1",
+      "endpoint-services.ps1",
+    ].map((name) => resolve(serviceRoot, "scripts", name));
+
+    for (const scriptPath of scriptPaths) {
+      assert.doesNotMatch(await readFile(scriptPath, "utf8"), /[^\x00-\x7F]/);
+    }
+
+    const powershell = await runPowerShell(
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "$paths=@($env:ENSP_ENDPOINT_WORKERS.Split(';')); " +
+          "foreach ($path in $paths) { $tokens=$null; $errors=$null; " +
+          "[void][System.Management.Automation.Language.Parser]::ParseFile(" +
+          "$path,[ref]$tokens,[ref]$errors); if ($errors.Count -gt 0) { " +
+          "$errors | ForEach-Object { $_.Message }; exit 1 } }; " +
+          "Write-Output 'AST_OK'",
+      ],
+      {
+        cwd: serviceRoot,
+        env: {
+          ...process.env,
+          ENSP_ENDPOINT_WORKERS: scriptPaths.join(";"),
+        },
+      },
+    );
+    assert.match(powershell.stdout, /AST_OK/);
+  });
+
   test("keeps the automatic window opener ASCII-only, fixed-action, and safety-gated", async () => {
     const scriptPath = resolve(
       serviceRoot,
@@ -307,6 +408,10 @@ describe("eNSP endpoint ping parsing", () => {
     );
     assert.doesNotMatch(script, /payload\.params\.command/i);
     assert.match(script, /ValidateSet\('endpoint_open_window'\)/);
+    assert.match(
+      script,
+      /Get-Process -Name 'eNSP_Client', 'eNSP_PCServer', 'eNSP_PCClient'/,
+    );
     assert.match(script, /\[Convert\]::FromBase64String/);
     assert.match(script, /\[Text\.UTF8Encoding\]::new\(\$false\)/);
     assert.match(script, /Try-Invoke-UiaEndpoint/);
@@ -332,6 +437,17 @@ describe("eNSP endpoint ping parsing", () => {
     assert.match(script, /Find-NewMismatchedEndpointWindow/);
     assert.match(script, /mismatchedWindowObserved = \$true/);
     assert.match(script, /no precision click was attempted/);
+
+    const mainWindowStart = script.indexOf("function Find-MainWindow");
+    const mainWindowEnd = script.indexOf(
+      "function Get-WaitBudget",
+      mainWindowStart,
+    );
+    assert.notEqual(mainWindowStart, -1);
+    assert.notEqual(mainWindowEnd, -1);
+    const mainWindow = script.slice(mainWindowStart, mainWindowEnd);
+    assert.match(mainWindow, /Get-Process -Name 'eNSP_Client'/);
+    assert.doesNotMatch(mainWindow, /eNSP_PCServer|eNSP_PCClient/);
 
     const powershell = await runPowerShell(
       [
@@ -645,6 +761,30 @@ describe("eNSP endpoint ping parsing", () => {
     assert.equal(client.protocol, "http");
     assert.equal(client.requestAction, "request");
 
+    const ftpSecret = ["stage28", "ftp", "redaction"].join("-");
+    const ftp = await runEndpointServiceWorker(serviceRoot, {
+      action: "endpoint_client_request",
+      params: {
+        deviceTitle: unavailableTitle,
+        endpointRole: "client",
+        protocol: "ftp",
+        host: "198.18.89.10",
+        port: 2121,
+        action: "get",
+        username: "stage28-user",
+        password: ftpSecret,
+        remotePath: "health.txt",
+        timeoutMs: 5_000,
+      },
+    });
+    assert.equal(ftp.status, "window_not_found");
+    assert.equal(ftp.action, "client_request");
+    assert.equal(ftp.deviceTitle, unavailableTitle);
+    assert.equal(ftp.protocol, "ftp");
+    assert.equal(ftp.requestAction, "get");
+    assert.deepEqual(ftp.credentials, { password: "[REDACTED]" });
+    assert.equal(JSON.stringify(ftp).includes(ftpSecret), false);
+
     const logs = await runEndpointServiceWorker(serviceRoot, {
       action: "endpoint_read_logs",
       params: {
@@ -777,6 +917,58 @@ describe("eNSP endpoint ping parsing", () => {
     assert.deepEqual(
       endpointClientRequestWorkerResultSchema.parse(client),
       client,
+    );
+    const ftpSecret = ["stage28", "ftp", "redaction"].join("-");
+    const clientRequest = {
+      action: "endpoint_client_request" as const,
+      params: {
+        deviceTitle: "Client1",
+        endpointRole: "client" as const,
+        protocol: "ftp" as const,
+        host: "198.18.89.10",
+        port: 21,
+        action: "get" as const,
+        username: "stage28-user",
+        password: ftpSecret,
+        remotePath: "health.txt",
+        timeoutMs: 5_000,
+      },
+    };
+    const sanitizedClient = parseEndpointServiceWorkerResult(
+      clientRequest,
+      {
+        ...client,
+        message: `login failed for ${ftpSecret}`,
+        output: `226 Transfer complete; password=${ftpSecret}`,
+        credentials: { password: "[REDACTED]" },
+      },
+      ftpSecret,
+    );
+    assert.ok(sanitizedClient.action === "client_request");
+    assert.equal(sanitizedClient.protocol, "ftp");
+    assert.equal(sanitizedClient.requestAction, "get");
+    assert.match(sanitizedClient.message, /\[REDACTED\]/);
+    assert.equal(JSON.stringify(sanitizedClient).includes(ftpSecret), false);
+    assert.throws(
+      () =>
+        parseEndpointServiceWorkerResult(
+          clientRequest,
+          {
+            ...client,
+            protocol: "http",
+            requestAction: "request",
+          },
+          ftpSecret,
+        ),
+      (error: unknown) => {
+        assert.ok(error instanceof AppError);
+        assert.equal(error.code, "ENDPOINT_REQUEST_FAILED");
+        assert.equal(error.details.requestedProtocol, "ftp");
+        assert.equal(error.details.returnedProtocol, "http");
+        assert.equal(error.details.requestedRequestAction, "get");
+        assert.equal(error.details.returnedRequestAction, "request");
+        return true;
+      },
     );
     assert.equal(
       endpointClientRequestWorkerResultSchema.safeParse({

@@ -429,7 +429,7 @@ public static class EnspEndpointPingNative
 '@
 
     $processIds = @(
-        Get-Process -Name 'eNSP_Client', 'eNSP_PCServer' -ErrorAction SilentlyContinue |
+        Get-Process -Name 'eNSP_Client', 'eNSP_PCServer', 'eNSP_PCClient' -ErrorAction SilentlyContinue |
             ForEach-Object { [uint32]$_.Id }
     )
     if ($processIds.Count -eq 0) {

@@ -1,8 +1,45 @@
 # eNSP Local MCP
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+![Node >= 24](https://img.shields.io/badge/Node.js-%3E%3D_24-5FA04E.svg)
+![Tests: 353 passing](https://img.shields.io/badge/Tests-353_passing-brightgreen.svg)
+![Tested on Huawei eNSP V1.2.00.510 / Windows](https://img.shields.io/badge/Tested%20on-Huawei%20eNSP%20V1.2.00.510%20%2F%20Windows-blue.svg)
+
 `eNSP Local MCP` 是一个面向 Huawei eNSP 实验环境的 Windows MCP Server。它把
 `.topo` 拓扑、设备只读诊断和固定 Schema 的受控配置变更暴露给 MCP 客户端，同时把
 任意 CLI 透传、隐式模式切换和不可验证的“伪成功”排除在外。
+
+## 中文简介与 3 步快速上手
+
+面向国内网络工程师、教师和学生的本地 eNSP 实验助手：通过受控 MCP 工具读取拓扑与设备状态，并对隔离实验执行可验证的网络配置。当前提供 **21 个 MCP 工具、17 个只读设备视图和 19 类受控写入能力**，配置写入采用 **6 阶段事务 + 运行态/启动态双态回滚**，并拒绝任意 CLI 透传。
+
+1. **安装与构建**
+
+   ```powershell
+   npm ci && npm run build
+   ```
+
+2. **登记本地实验**
+
+   将 `config/labs.example.json` 复制为 `config/labs.json`，按样例登记本机 `.topo` 路径与实验能力开关：
+
+   ```powershell
+   Copy-Item config/labs.example.json config/labs.json
+   ```
+
+   `config/labs.json` 是本机私有配置，请勿提交。
+
+3. **接入 MCP 客户端**
+
+   在 Antigravity、Claude、Codex、Cursor 等支持 stdio 的 MCP 客户端中，将 Server 启动命令配置为：
+
+   ```text
+   node <path-to-repo>/dist/src/index.js
+   ```
+
+   新开对话后先调用 `get_server_info`，核对工具、只读视图和受控变更清单。更新源码或工具 Schema 后，请重连 MCP 客户端。
+
+只操作交换机、路由器或 AC 时无需管理员提权；如需操作 PC、Server、Client 或 STA 的 eNSP 窗口，可在仓库根目录双击 `scripts/start-helper.cmd`，或运行一次 `npm run helper:install-autostart` 配置后续免 UAC 的登录自启（首次安装确认一次 UAC）。
 
 ## 非官方声明与商标 / Unofficial Notice and Trademarks
 
@@ -89,7 +126,7 @@ software, configurations, data, and third-party rights.
 `ping_endpoint` 只接受拓扑中 `consolePort === null` 的 `PC`、`Server` 或
 `Client` 终端。所有端点工具均支持可选 `autoOpenWindow`，默认 `true`；设为
 `false` 可保持“仅操作已打开窗口”的旧行为。helper 只匹配
-`eNSP_Client` / `eNSP_PCServer` 进程所属、标题与拓扑设备名完全相同的顶层窗口，
+`eNSP_Client` / `eNSP_PCServer` / `eNSP_PCClient` 进程所属、标题与拓扑设备名完全相同的顶层窗口，
 兼容 `RichEdit20A`、`RichEdit20W` 与 `RICHEDIT50W` 命令行控件，并通过逐字符
 `WM_CHAR` 发送内部拼接的原生 `ping <targetIp>` 命令；不接受任意命令字符串或
 Windows 风格的 `-n` 参数。`count` 字段保留用于兼容既有 Schema，设备实际发包数
@@ -100,7 +137,7 @@ Windows 风格的 `-n` 参数。`count` 字段保留用于兼容既有 Schema，
 
 阶段 23 的 PC/STA GUI Bridge 遵守以下边界：
 
-- 每次请求都重新枚举 `eNSP_Client` / `eNSP_PCServer` 进程与精确标题顶层窗口，
+- 每次请求都重新枚举 `eNSP_Client` / `eNSP_PCServer` / `eNSP_PCClient` 进程与精确标题顶层窗口，
   不跨请求缓存 HWND；隐藏或最小化窗口只通过受控 `ShowWindow` 恢复。
 - `inspect_endpoint` 直接读取 PC Simulator 的固定控件：
   `1004` IPv4、`1005` 子网掩码、`1006` 网关、`1007` MAC、`1087/1088` DNS、
@@ -124,17 +161,27 @@ Windows 风格的 `-n` 参数。`count` 字段保留用于兼容既有 Schema，
 
 - `control_server_service` 只接受严格 `Server` 型号，并要求项目同时开启
   `liveRead`、`processObservation` 与 `configuration`。每次请求重新枚举
-  `eNSP_Client` / `eNSP_PCServer` 中标题完全一致的顶层窗口；隐藏或最小化窗口仅用
-  `ShowWindow` 恢复。worker 通过 `SelectionItemPattern` 或只传数字索引的
-  `TCM_SETCURSEL` 选择 HTTP/FTP 页签，通过 `InvokePattern` 或 `BM_CLICK` 操作固定的
-  Start/Stop 控件，只有读到目标服务状态才报告成功；控件缺失或状态无法证实会返回
+  `eNSP_Client` / `eNSP_PCServer` / `eNSP_PCClient` 中标题完全一致的顶层窗口；隐藏或最小化窗口仅用
+  `ShowWindow` 恢复。worker 兼容“服务器信息 / Server Information”和“HttpServer /
+  FtpServer”中英文页签，并优先使用真实 ControlId；无法走 UIA
+  `SelectionItemPattern` 时，只向已确认的 `SysTabControl32` 或 `ListBox (163)`
+  控件发送后台 `WM_LBUTTONDOWN` / `WM_LBUTTONUP` 切换，不向自绘画布或系统前台发送鼠标输入。
+  若高权限 Server 窗口的 UIA 后代集合为空，服务页验证会回退到真实可见按钮
+  ControlId：HTTP 为 `3010/3007/3012`，FTP 为 `1010/1006/1015`；选定协议后再由
+  `ListBox (163)` 切换，避免把已显示的协议页误判为控件缺失。
+  服务操作通过固定的启动/停止控件和 `InvokePattern` 或 `BM_CLICK` 执行，只有读到目标
+  服务状态才报告成功；控件缺失或状态无法证实会返回
   `ENDPOINT_GUI_UNSUPPORTED` 或 `ENDPOINT_SERVICE_FAILED`。
+  HTTP 正向启动还要求 Server1 已在界面中选择有效的 HTTP 文件根目录；当前工具不会
+  猜测或自动设置该目录。缺根目录时 eNSP 会拒绝启动，验收必须先完成这项前置配置。
 - `run_client_request` 只接受严格 `Client` 型号，并要求项目开启
   `liveRead`、`processObservation` 与 `configuration`。HTTP 只接受
   `http://` 绝对 URL，或由 `host` 与可选 `port` 搭配的绝对路径；FTP 只接受固定的
-  `login`、`list`、`get` 动作，`get` 必须给出 `remotePath`。worker 通过
-  `ValuePattern` / `WM_SETTEXT` 写入已确认的带标签控件，通过
-  `InvokePattern` / `BM_CLICK` 触发固定按钮，并按实际输出增量与成功/失败标记判断
+  `login`、`list`、`get` 动作，`get` 必须给出 `remotePath`。worker 优先适配
+  `eNSP_PCClient` 的 HttpClient / FtpClient 真实控件（HTTP `4000/4001/4003`；
+  FTP `7101`、`7001`–`7005`、`7011/7012`、`7031`），缺少真实 ControlId 时回退
+  中英文 UIA 标签；通过 `ValuePattern` / `WM_SETTEXT` 写入已确认控件，通过
+  `InvokePattern` / `BM_CLICK` 触发固定按钮，并按实际输出增量、列表变化或成功/失败标记判断
   结果；无法稳定识别控件或回显时明确失败。
 - FTP 口令只出现在已完成本地认证的 helper 请求与 worker stdin 中。worker 结果中的
   `credentials.password` 固定为 `[REDACTED]`，JSON 序列化前还会对全部字符串递归替换
@@ -149,8 +196,9 @@ Windows 风格的 `-n` 参数。`count` 字段保留用于兼容既有 Schema，
 - 新增 `scripts/endpoint-services.ps1` 保持 100% ASCII、UTF-8 无 BOM 与 CRLF；
   不包含 `SetCursorPos`、`mouse_event`、`SendInput`、`Invoke-Expression`、
   `Start-Process`、任意 CLI 透传、跨进程控件指针或脆弱绝对屏幕坐标。操作只使用
-  UIAutomation Pattern、`BM_CLICK`、`WM_SETTEXT`、`TCM_SETCURSEL` 和固定控件的
-  `ShowWindow`。升级到包含阶段 26 的源码后必须重启管理员 helper，旧进程仍只注册
+  UIAutomation Pattern、`BM_CLICK`、`WM_SETTEXT`、针对已确认
+  `SysTabControl32` / `ListBox` 的 `WM_LBUTTONDOWN` / `WM_LBUTTONUP` 和固定控件的
+  `ShowWindow`。升级到包含阶段 28 的源码后必须重启管理员 helper，旧进程仍只注册
   先前动作。
 
 阶段 27 的终端自动唤起与 helper 自启遵守以下边界：
@@ -273,7 +321,7 @@ verify，返回 `saved=false`、`inSync=false` 及 `suggestedSave`，保留快�
 离线拓扑测试不要求 eNSP 正在运行。`open_lab`、`start_lab`、实机只读和配置写入要求
 本机 eNSP 环境与隔离测试拓扑可用。
 
-## 3 步快速开始
+## 详细安装与配置
 
 ### 1. 创建本地配置
 

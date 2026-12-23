@@ -220,6 +220,20 @@ try {
     $request = $inputText | ConvertFrom-Json
     $actionName = [string]$request.action
     $params = $request.params
+    if ($Action -ceq 'endpoint_client_request' -and $null -ne $params) {
+        $requestedProtocol = [string]$params.protocol
+        if ($requestedProtocol -in @('http', 'ftp')) {
+            $result.protocol = $requestedProtocol
+        }
+        if ($result.protocol -eq 'ftp') {
+            $requestedRequestAction = [string]$params.action
+            if ($requestedRequestAction -in @('login', 'list', 'get')) {
+                $result.requestAction = $requestedRequestAction
+            }
+        } else {
+            $result.requestAction = 'request'
+        }
+    }
     if ($actionName -cne $Action) {
         throw 'Endpoint service action mismatch.'
     }
@@ -304,6 +318,9 @@ public static class EnspEndpointServicesNative
     public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
 
     [DllImport("user32.dll")]
+    public static extern bool GetClientRect(IntPtr hWnd, out RECT rect);
+
+    [DllImport("user32.dll")]
     public static extern bool IsWindowVisible(IntPtr hWnd);
 
     [DllImport("user32.dll")]
@@ -323,6 +340,64 @@ public static class EnspEndpointServicesNative
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern IntPtr SendMessage(IntPtr hWnd, uint message, IntPtr wParam, string lParam);
+
+    public static int GetClientWidthValue(IntPtr hWnd)
+    {
+        RECT rect;
+        if (!GetClientRect(hWnd, out rect))
+        {
+            return 0;
+        }
+        return Math.Max(0, rect.Right - rect.Left);
+    }
+
+    public static int GetClientHeightValue(IntPtr hWnd)
+    {
+        RECT rect;
+        if (!GetClientRect(hWnd, out rect))
+        {
+            return 0;
+        }
+        return Math.Max(0, rect.Bottom - rect.Top);
+    }
+
+    public static bool ClickControlPoint(IntPtr hWnd, int x, int y)
+    {
+        if (hWnd == IntPtr.Zero || !IsWindowVisible(hWnd) || !IsWindowEnabled(hWnd))
+        {
+            return false;
+        }
+        IntPtr position = (IntPtr)((y << 16) | (x & 0xFFFF));
+        // Background control messages only; no foreground cursor or synthetic input API.
+        SendMessage(hWnd, 0x0201, (IntPtr)1, position);
+        SendMessage(hWnd, 0x0202, IntPtr.Zero, position);
+        return true;
+    }
+
+    public static int GetTabCountValue(IntPtr hWnd)
+    {
+        return (int)SendMessage(hWnd, 0x1304, IntPtr.Zero, IntPtr.Zero).ToInt64();
+    }
+
+    public static int GetTabSelectedIndexValue(IntPtr hWnd)
+    {
+        return (int)SendMessage(hWnd, 0x130B, IntPtr.Zero, IntPtr.Zero).ToInt64();
+    }
+
+    public static int GetListBoxCountValue(IntPtr hWnd)
+    {
+        return (int)SendMessage(hWnd, 0x018B, IntPtr.Zero, IntPtr.Zero).ToInt64();
+    }
+
+    public static int GetListBoxItemHeightValue(IntPtr hWnd)
+    {
+        int height = (int)SendMessage(hWnd, 0x01A1, IntPtr.Zero, IntPtr.Zero).ToInt64();
+        if (height < 8)
+        {
+            return 18;
+        }
+        return Math.Min(height, 64);
+    }
 
     public static string GetWindowTextValue(IntPtr hWnd)
     {
@@ -459,7 +534,7 @@ public static class EnspEndpointServicesNative
 '@
 
     $processIds = @(
-        Get-Process -Name 'eNSP_Client', 'eNSP_PCServer' -ErrorAction SilentlyContinue |
+        Get-Process -Name 'eNSP_Client', 'eNSP_PCServer', 'eNSP_PCClient' -ErrorAction SilentlyContinue |
             ForEach-Object { [uint32]$_.Id }
     )
     if ($processIds.Count -eq 0) {
@@ -534,6 +609,82 @@ public static class EnspEndpointServicesNative
             }
         }
         return $false
+    }
+
+    function Get-EndpointChildren {
+        return [EnspEndpointServicesNative]::GetChildren($window)
+    }
+
+    function Find-NativeControlHandle {
+        param(
+            [int]$Id = 0,
+            [string[]]$Classes = @(),
+            [switch]$VisibleOnly,
+            [switch]$EnabledOnly
+        )
+        foreach ($child in Get-EndpointChildren) {
+            if ($Id -gt 0 -and
+                [EnspEndpointServicesNative]::GetDlgCtrlID($child) -ne $Id) {
+                continue
+            }
+            if ($Classes.Count -gt 0 -and
+                $Classes -notcontains [EnspEndpointServicesNative]::GetClassNameValue($child)) {
+                continue
+            }
+            if ($VisibleOnly -and
+                -not [EnspEndpointServicesNative]::IsWindowVisible($child)) {
+                continue
+            }
+            if ($EnabledOnly -and
+                -not [EnspEndpointServicesNative]::IsWindowEnabled($child)) {
+                continue
+            }
+            return $child
+        }
+        return [IntPtr]::Zero
+    }
+
+    function Find-VisibleButtonHandle {
+        param([string[]]$Patterns)
+        foreach ($child in Get-EndpointChildren) {
+            if ([EnspEndpointServicesNative]::GetClassNameValue($child) -ine 'Button' -or
+                -not [EnspEndpointServicesNative]::IsWindowVisible($child)) {
+                continue
+            }
+            $text = ([EnspEndpointServicesNative]::GetControlText($child)).Trim()
+            if (Test-NamePatterns -Text $text -Patterns $Patterns) {
+                return $child
+            }
+        }
+        return [IntPtr]::Zero
+    }
+
+    function Test-VisibleButtonIdText {
+        param([int]$Id, [string[]]$Patterns)
+        foreach ($child in Get-EndpointChildren) {
+            if ([EnspEndpointServicesNative]::GetClassNameValue($child) -ine 'Button' -or
+                -not [EnspEndpointServicesNative]::IsWindowVisible($child) -or
+                [EnspEndpointServicesNative]::GetDlgCtrlID($child) -ne $Id) {
+                continue
+            }
+            $text = ([EnspEndpointServicesNative]::GetControlText($child)).Trim()
+            if (Test-NamePatterns -Text $text -Patterns $Patterns) {
+                return $true
+            }
+        }
+        return $false
+    }
+
+    function Get-AutomationElementFromHandle {
+        param([IntPtr]$Handle)
+        if ($Handle -eq [IntPtr]::Zero) {
+            return $null
+        }
+        try {
+            return [System.Windows.Automation.AutomationElement]::FromHandle($Handle)
+        } catch {
+            return $null
+        }
     }
 
     function Find-UiaElement {
@@ -783,11 +934,21 @@ public static class EnspEndpointServicesNative
         return $false
     }
 
-    function Select-UiaTabByPatterns {
+    function Select-UiaSelectionByPatterns {
         param(
             [System.Windows.Automation.AutomationElement]$Root,
-            [string[]]$Patterns
+            [string[]]$Patterns,
+            [System.Windows.Automation.ControlType[]]$ControlTypes = @()
         )
+        $allowedTypes = if ($ControlTypes.Count -gt 0) {
+            $ControlTypes
+        } else {
+            @(
+                [System.Windows.Automation.ControlType]::TabItem,
+                [System.Windows.Automation.ControlType]::ListItem,
+                [System.Windows.Automation.ControlType]::RadioButton
+            )
+        }
         $all = Get-UiaDescendants $Root
         for ($index = 0; $index -lt $all.Count; $index++) {
             $element = $all.Item($index)
@@ -795,10 +956,10 @@ public static class EnspEndpointServicesNative
                 continue
             }
             try {
-                if ($element.Current.IsOffscreen -or
-                    $element.Current.ControlType -ne
-                        [System.Windows.Automation.ControlType]::TabItem -or
-                    -not (Test-NamePatterns -Text ([string]$element.Current.Name) -Patterns $Patterns)) {
+                $current = $element.Current
+                if ($current.IsOffscreen -or
+                    $allowedTypes -notcontains $current.ControlType -or
+                    -not (Test-NamePatterns -Text ([string]$current.Name) -Patterns $Patterns)) {
                     continue
                 }
                 $patternObject = $null
@@ -818,8 +979,24 @@ public static class EnspEndpointServicesNative
         return $false
     }
 
-    function Get-SelectedTabName {
+    function Select-UiaTabByPatterns {
+        param(
+            [System.Windows.Automation.AutomationElement]$Root,
+            [string[]]$Patterns
+        )
+        return (Select-UiaSelectionByPatterns -Root $Root -Patterns $Patterns -ControlTypes @(
+            [System.Windows.Automation.ControlType]::TabItem
+        ))
+    }
+
+    function Get-UiaSelectedNames {
         param([System.Windows.Automation.AutomationElement]$Root)
+        $names = New-Object System.Collections.Generic.List[string]
+        $types = @(
+            [System.Windows.Automation.ControlType]::TabItem,
+            [System.Windows.Automation.ControlType]::ListItem,
+            [System.Windows.Automation.ControlType]::RadioButton
+        )
         $all = Get-UiaDescendants $Root
         for ($index = 0; $index -lt $all.Count; $index++) {
             $element = $all.Item($index)
@@ -827,8 +1004,7 @@ public static class EnspEndpointServicesNative
                 continue
             }
             try {
-                if ($element.Current.ControlType -ne
-                    [System.Windows.Automation.ControlType]::TabItem) {
+                if ($types -notcontains $element.Current.ControlType) {
                     continue
                 }
                 $patternObject = $null
@@ -840,13 +1016,21 @@ public static class EnspEndpointServicesNative
                 }
                 $pattern = [System.Windows.Automation.SelectionItemPattern]$patternObject
                 if ($pattern.Current.IsSelected) {
-                    return ([string]$element.Current.Name).Trim()
+                    $name = ([string]$element.Current.Name).Trim()
+                    if (-not [string]::IsNullOrWhiteSpace($name)) {
+                        $names.Add($name)
+                    }
                 }
             } catch {
                 continue
             }
         }
-        return ''
+        return $names.ToArray()
+    }
+
+    function Get-SelectedTabName {
+        param([System.Windows.Automation.AutomationElement]$Root)
+        return ((Get-UiaSelectedNames $Root) -join "`n")
     }
 
     $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
@@ -909,7 +1093,7 @@ public static class EnspEndpointServicesNative
 
     function Get-RequestPatterns {
         return @(
-            '(?i)^(?:Request|Send|Run|HTTP Request|Request Resource)$',
+            '(?i)^(?:Request|Send|Run|Go|HTTP Request|Request Resource)$',
             '^(?:\u8bf7\u6c42|\u53d1\u9001)$'
         )
     }
@@ -930,9 +1114,206 @@ public static class EnspEndpointServicesNative
 
     function Get-GetPatterns {
         return @(
-            '(?i)^(?:Get|Download)$',
+            '(?i)^(?:Get|Download|<<)$',
             '^(?:\u83b7\u53d6|\u4e0b\u8f7d)$'
         )
+    }
+
+    function Get-ServerInfoTabPatterns {
+        return @(
+            '(?i)^(?:Server(?:\s+(?:Information|Info))?|ServerInfo)$',
+            '^\u670d\u52a1\u5668\u4fe1\u606f$'
+        )
+    }
+
+    function Get-ClientInfoTabPatterns {
+        return @(
+            '(?i)^(?:Client(?:\s+(?:Information|Info))?|ClientInfo)$',
+            '^\u5ba2\u6237\u7aef(?:\u4fe1\u606f)?$'
+        )
+    }
+
+    function Get-LogTabPatterns {
+        return @(
+            '(?i)^Logs?(?:\s+(?:Information|Info))?$',
+            '^\u65e5\u5fd7$',
+            '^\u65e5\u5fd7\u4fe1\u606f$',
+            '^\u7cfb\u7edf\u65e5\u5fd7$',
+            '^\u4e8b\u4ef6\u65e5\u5fd7$'
+        )
+    }
+
+    function Get-ServiceProtocolPatterns {
+        param([string]$Service)
+        if ($Service -eq 'http') {
+            return @(
+                '(?i)^HTTP(?:\s*(?:Server|Service))?$',
+                '(?i)HTTP.*(?:Server|Service)',
+                '^HTTP\u670d\u52a1\u5668$'
+            )
+        }
+        return @(
+            '(?i)^FTP(?:\s*(?:Server|Service))?$',
+            '(?i)FTP.*(?:Server|Service)',
+            '^FTP\u670d\u52a1\u5668$'
+        )
+    }
+
+    function Get-ClientProtocolPatterns {
+        param([string]$Protocol)
+        if ($Protocol -eq 'http') {
+            return @(
+                '(?i)^HTTP(?:\s*Client)?$',
+                '(?i)HTTP.*Client',
+                '^HTTP\u5ba2\u6237\u7aef$'
+            )
+        }
+        return @(
+            '(?i)^FTP(?:\s*Client)?$',
+            '(?i)FTP.*Client',
+            '^FTP\u5ba2\u6237\u7aef$'
+        )
+    }
+
+    function Get-ServiceSubPagePatterns {
+        return @(
+            '(?i)^Service$',
+            '^\u670d\u52a1$'
+        )
+    }
+
+    function Get-TopTabControlHandle {
+        foreach ($child in Get-EndpointChildren) {
+            if ([EnspEndpointServicesNative]::GetParent($child) -eq $window -and
+                [EnspEndpointServicesNative]::GetClassNameValue($child) -ieq
+                    'SysTabControl32') {
+                return $child
+            }
+        }
+        return [IntPtr]::Zero
+    }
+
+    function Get-TopTabClickPoints {
+        param(
+            [IntPtr]$Tab,
+            [int]$TabCount
+        )
+        $points = New-Object System.Collections.Generic.List[object]
+        $seen = New-Object System.Collections.Generic.List[string]
+        $width = [EnspEndpointServicesNative]::GetClientWidthValue($Tab)
+        $height = [EnspEndpointServicesNative]::GetClientHeightValue($Tab)
+        if ($width -le 0 -or $height -le 0) {
+            return @()
+        }
+        $y = [Math]::Min(12, [Math]::Max(0, $height - 1))
+        $addPoint = {
+            param([int]$X, [int]$Y)
+            if ($X -lt 1 -or $X -ge $width -or $Y -lt 0 -or $Y -ge $height) {
+                return
+            }
+            $key = "$X,$Y"
+            if (-not $seen.Contains($key)) {
+                $seen.Add($key)
+                $points.Add([pscustomobject]@{ x = $X; y = $Y })
+            }
+        }
+        if ($TabCount -gt 0) {
+            for ($index = 0; $index -lt $TabCount; $index++) {
+                $x = [int][Math]::Floor((($index + 0.5) * $width) / $TabCount)
+                & $addPoint $x $y
+            }
+        }
+        if ($width -gt 184 -and $height -gt 12) {
+            & $addPoint 184 12
+        }
+        $step = [int][Math]::Floor($width / 24)
+        if ($step -lt 16) {
+            $step = 16
+        } elseif ($step -gt 40) {
+            $step = 40
+        }
+        for ($x = $step; $x -lt $width; $x += $step) {
+            & $addPoint $x $y
+        }
+        return $points.ToArray()
+    }
+
+    function Select-TopTabByPatterns {
+        param(
+            [string[]]$Patterns,
+            [scriptblock]$PageReady
+        )
+        if ($null -ne $PageReady -and (& $PageReady)) {
+            return $true
+        }
+        if (Select-UiaTabByPatterns -Root $root -Patterns $Patterns) {
+            Start-Sleep -Milliseconds 220
+            if ($null -eq $PageReady -or (& $PageReady)) {
+                return $true
+            }
+        }
+        $tab = Get-TopTabControlHandle
+        if ($tab -eq [IntPtr]::Zero) {
+            return $false
+        }
+        $tabCount = [EnspEndpointServicesNative]::GetTabCountValue($tab)
+        foreach ($point in (Get-TopTabClickPoints -Tab $tab -TabCount $tabCount)) {
+            if (-not [EnspEndpointServicesNative]::ClickControlPoint(
+                $tab,
+                [int]$point.x,
+                [int]$point.y
+            )) {
+                continue
+            }
+            Start-Sleep -Milliseconds 150
+            if ($null -eq $PageReady -or (& $PageReady)) {
+                return $true
+            }
+        }
+        return $false
+    }
+
+    function Test-InfoPageReady {
+        return (Find-NativeControlHandle -Id 163 -Classes @('ListBox') -VisibleOnly) -ne
+            [IntPtr]::Zero
+    }
+
+    function Test-LogsPageReady {
+        return (Find-NativeControlHandle -Id 3010 -Classes @(
+            'RichEdit20A',
+            'RichEdit20W',
+            'RICHEDIT50W'
+        ) -VisibleOnly) -ne [IntPtr]::Zero
+    }
+
+    function Select-ListBoxItemByScan {
+        param(
+            [int]$ListId,
+            [scriptblock]$SelectedCheck,
+            [object]$CheckArgument = $null
+        )
+        $list = Find-NativeControlHandle -Id $ListId -Classes @('ListBox') -VisibleOnly
+        if ($list -eq [IntPtr]::Zero) {
+            return $false
+        }
+        $count = [EnspEndpointServicesNative]::GetListBoxCountValue($list)
+        $width = [EnspEndpointServicesNative]::GetClientWidthValue($list)
+        if ($count -le 0 -or $width -le 0) {
+            return $false
+        }
+        $itemHeight = [EnspEndpointServicesNative]::GetListBoxItemHeightValue($list)
+        $x = [Math]::Min(12, [Math]::Max(2, [int][Math]::Floor($width / 2)))
+        for ($index = 0; $index -lt $count; $index++) {
+            $y = ($index * $itemHeight) + [int][Math]::Floor($itemHeight / 2)
+            if (-not [EnspEndpointServicesNative]::ClickControlPoint($list, $x, $y)) {
+                continue
+            }
+            Start-Sleep -Milliseconds 180
+            if (& $SelectedCheck $CheckArgument) {
+                return $true
+            }
+        }
+        return $false
     }
 
     function Get-UiaVisibleText {
@@ -963,89 +1344,126 @@ public static class EnspEndpointServicesNative
         return ($values.ToArray() -join "`n")
     }
 
-    function Test-ServicePage {
+    function Test-VisibleServiceControls {
         param([string]$Service)
-        $selected = Get-SelectedTabName $root
-        $servicePattern = if ($Service -eq 'http') {
-            '(?i)^HTTP'
+        $ids = if ($Service -eq 'http') {
+            @(3010, 3007, 3012)
         } else {
-            '(?i)^FTP'
+            @(1010, 1006, 1015)
         }
-        if ($selected -imatch $servicePattern) {
-            return $true
-        }
-        $text = Get-UiaVisibleText -AutomationRoot $root -ControlTypes @(
-            [System.Windows.Automation.ControlType]::Text,
-            [System.Windows.Automation.ControlType]::StatusBar
-        )
-        return ($text -imatch $servicePattern)
-    }
-
-    function Select-ServiceTab {
-        param([string]$Service)
-        $patterns = if ($Service -eq 'http') {
-            @(
-                '(?i)^HTTP(?:\s+(?:Server|Service))?$',
-                '(?i)HTTP.*(?:Server|Service)'
-            )
-        } else {
-            @(
-                '(?i)^FTP(?:\s+(?:Server|Service))?$',
-                '(?i)FTP.*(?:Server|Service)'
-            )
-        }
-        if (Select-UiaTabByPatterns -Root $root -Patterns $patterns) {
-            return $true
-        }
-        if (Test-ServicePage -Service $Service) {
-            return $false
-        }
-        foreach ($child in [EnspEndpointServicesNative]::GetChildren($window)) {
-            if ([EnspEndpointServicesNative]::GetClassNameValue($child) -ine 'SysTabControl32') {
-                continue
-            }
-            $tabCount = [int][EnspEndpointServicesNative]::SendMessage(
-                $child,
-                0x1304,
-                [IntPtr]::Zero,
-                [IntPtr]::Zero
-            ).ToInt64()
-            for ($index = 0; $index -lt $tabCount; $index++) {
-                # TCM_SETCURSEL changes only a numeric tab index; no cross-process pointer is passed.
-                [void][EnspEndpointServicesNative]::SendMessage(
-                    $child,
-                    0x130E,
-                    [IntPtr]$index,
-                    [IntPtr]::Zero
-                )
-                Start-Sleep -Milliseconds 120
-                if (Test-ServicePage -Service $Service) {
-                    return $true
-                }
+        foreach ($id in $ids) {
+            if ((Find-NativeControlHandle -Id $id -Classes @('Button') -VisibleOnly) -ne
+                [IntPtr]::Zero) {
+                return $true
             }
         }
         return $false
     }
 
+    function Test-ServicePage {
+        param([string]$Service)
+        $selected = Get-SelectedTabName $root
+        foreach ($pattern in (Get-ServiceProtocolPatterns $Service)) {
+            if ($selected -imatch $pattern) {
+                return $true
+            }
+        }
+        if (Test-VisibleServiceControls -Service $Service) {
+            return $true
+        }
+        if ($Service -eq 'http') {
+            if (Test-VisibleButtonIdText -Id 3010 -Patterns (Get-ServiceSubPagePatterns)) {
+                return $true
+            }
+        } else {
+            if (Test-VisibleButtonIdText -Id 1010 -Patterns (Get-ServiceSubPagePatterns)) {
+                return $true
+            }
+        }
+        $text = Get-UiaVisibleText -AutomationRoot $root -ControlTypes @(
+            [System.Windows.Automation.ControlType]::Text,
+            [System.Windows.Automation.ControlType]::StatusBar
+        )
+        return (Test-NamePatterns -Text $text -Patterns (Get-ServiceProtocolPatterns $Service))
+    }
+
+    function Select-ServiceTab {
+        param([string]$Service)
+        if (-not (Select-TopTabByPatterns -Patterns (Get-ServerInfoTabPatterns) -PageReady {
+            Test-InfoPageReady
+        })) {
+            return $false
+        }
+        if (Test-ServicePage -Service $Service) {
+            return $true
+        }
+        if (Select-UiaSelectionByPatterns -Root $root -Patterns (
+            Get-ServiceProtocolPatterns $Service
+        )) {
+            Start-Sleep -Milliseconds 220
+            if (Test-ServicePage -Service $Service) {
+                return $true
+            }
+        }
+        if (Select-ListBoxItemByScan -ListId 163 -SelectedCheck {
+            param($RequestedService)
+            Test-ServicePage -Service $RequestedService
+        } -CheckArgument $Service) {
+            return (Test-ServicePage -Service $Service)
+        }
+        return (Test-ServicePage -Service $Service)
+    }
+
     function Read-ServiceState {
-        $startButton = Find-UiaElement -Root $root -Patterns (Get-StartPatterns) -ControlTypes @(
-            [System.Windows.Automation.ControlType]::Button
-        )
-        $stopButton = Find-UiaElement -Root $root -Patterns (Get-StopPatterns) -ControlTypes @(
-            [System.Windows.Automation.ControlType]::Button
-        )
+        $startHandle = Find-VisibleButtonHandle -Patterns (Get-StartPatterns)
+        $stopHandle = Find-VisibleButtonHandle -Patterns (Get-StopPatterns)
+        $startButton = if ($startHandle -ne [IntPtr]::Zero) {
+            Get-AutomationElementFromHandle $startHandle
+        } else {
+            Find-UiaElement -Root $root -Patterns (Get-StartPatterns) -ControlTypes @(
+                [System.Windows.Automation.ControlType]::Button
+            )
+        }
+        $stopButton = if ($stopHandle -ne [IntPtr]::Zero) {
+            Get-AutomationElementFromHandle $stopHandle
+        } else {
+            Find-UiaElement -Root $root -Patterns (Get-StopPatterns) -ControlTypes @(
+                [System.Windows.Automation.ControlType]::Button
+            )
+        }
         $startEnabled = $false
         $stopEnabled = $false
-        if ($null -ne $startButton) {
+        if ($startHandle -ne [IntPtr]::Zero) {
+            $startEnabled = [bool][EnspEndpointServicesNative]::IsWindowEnabled($startHandle)
+        } elseif ($null -ne $startButton) {
             $startEnabled = [bool]$startButton.Current.IsEnabled
         }
-        if ($null -ne $stopButton) {
+        if ($stopHandle -ne [IntPtr]::Zero) {
+            $stopEnabled = [bool][EnspEndpointServicesNative]::IsWindowEnabled($stopHandle)
+        } elseif ($null -ne $stopButton) {
             $stopEnabled = [bool]$stopButton.Current.IsEnabled
         }
         $text = Get-UiaVisibleText -AutomationRoot $root -ControlTypes @(
             [System.Windows.Automation.ControlType]::Text,
             [System.Windows.Automation.ControlType]::StatusBar
         )
+        $nativeText = New-Object System.Collections.Generic.List[string]
+        foreach ($child in Get-EndpointChildren) {
+            if (-not [EnspEndpointServicesNative]::IsWindowVisible($child)) {
+                continue
+            }
+            $className = [EnspEndpointServicesNative]::GetClassNameValue($child)
+            if ($className -notin @('Static', 'StatusBar')) {
+                continue
+            }
+            $value = ([EnspEndpointServicesNative]::GetControlText($child)).Trim()
+            if (-not [string]::IsNullOrWhiteSpace($value)) {
+                $nativeText.Add($value)
+            }
+        }
+        if ($nativeText.Count -gt 0) {
+            $text = $text + "`n" + ($nativeText.ToArray() -join "`n")
+        }
         $state = 'unknown'
         if ($text -imatch '(?im)\b(?:Stopped|Not Running|Closed)\b' -or
             $text -imatch '(?:\u5df2\u505c\u6b62|\u672a\u8fd0\u884c)') {
@@ -1068,10 +1486,47 @@ public static class EnspEndpointServicesNative
             startEnabled = $startEnabled
             stopEnabled = $stopEnabled
             statusRegion = -not [string]::IsNullOrWhiteSpace($text)
+            startHandle = $startHandle
+            stopHandle = $stopHandle
         }
     }
 
+    function Ensure-ServiceView {
+        $state = Read-ServiceState
+        if ($state.startHandle -ne [IntPtr]::Zero -or
+            $state.stopHandle -ne [IntPtr]::Zero) {
+            return $state
+        }
+        $serviceButton = Find-VisibleButtonHandle -Patterns (Get-ServiceSubPagePatterns)
+        if ($serviceButton -ne [IntPtr]::Zero) {
+            [void][EnspEndpointServicesNative]::SendButtonClick($serviceButton)
+            Start-Sleep -Milliseconds 220
+        }
+        return Read-ServiceState
+    }
+
     function Get-OutputArea {
+        param(
+            [int[]]$PreferredIds = @(),
+            [string[]]$PreferredClasses = @()
+        )
+        foreach ($preferredId in $PreferredIds) {
+            $handle = Find-NativeControlHandle -Id $preferredId `
+                -Classes $PreferredClasses -VisibleOnly
+            if ($handle -eq [IntPtr]::Zero) {
+                continue
+            }
+            $element = Get-AutomationElementFromHandle $handle
+            if ($null -eq $element) {
+                continue
+            }
+            return [pscustomobject]@{
+                element = $element
+                kind = [EnspEndpointServicesNative]::GetClassNameValue($handle)
+                area = 0
+                handle = $handle
+            }
+        }
         $candidates = @(
             [System.Windows.Automation.ControlType]::Document,
             [System.Windows.Automation.ControlType]::List,
@@ -1124,6 +1579,7 @@ public static class EnspEndpointServicesNative
                         element = $element
                         kind = [string]$current.ControlType.ProgrammaticName
                         area = $area
+                        handle = [IntPtr]$current.NativeWindowHandle
                     }
                     $bestScore = $score
                 }
@@ -1206,13 +1662,26 @@ public static class EnspEndpointServicesNative
     function Test-ClientPage {
         param([string]$Protocol)
         $selected = Get-SelectedTabName $root
-        $protocolPattern = if ($Protocol -eq 'http') {
-            '(?i)^HTTP'
-        } else {
-            '(?i)^FTP'
+        foreach ($pattern in (Get-ClientProtocolPatterns $Protocol)) {
+            if ($selected -imatch $pattern) {
+                return $true
+            }
         }
-        if ($selected -imatch $protocolPattern) {
-            return $true
+        if ($Protocol -eq 'http') {
+            $address = Find-NativeControlHandle -Id 4000 -Classes @('Edit') -VisibleOnly
+            $goButton = Find-NativeControlHandle -Id 4001 -Classes @('Button') -VisibleOnly
+            if ($address -ne [IntPtr]::Zero -and $goButton -ne [IntPtr]::Zero) {
+                return $true
+            }
+        } else {
+            $serverAddress = Find-NativeControlHandle -Id 7101 `
+                -Classes @('SysIPAddress32') -VisibleOnly
+            $loginButton = Find-NativeControlHandle -Id 7004 `
+                -Classes @('Button') -VisibleOnly
+            if ($serverAddress -ne [IntPtr]::Zero -and
+                $loginButton -ne [IntPtr]::Zero) {
+                return $true
+            }
         }
         $hasPath = $null -ne (Find-UiaInput -Root $root -Patterns (Get-PathPatterns))
         $hasPassword = $null -ne (Find-UiaInput -Root $root -Patterns (Get-PasswordPatterns) -AllowPassword)
@@ -1225,48 +1694,29 @@ public static class EnspEndpointServicesNative
 
     function Select-ClientProtocolTab {
         param([string]$Protocol)
-        $patterns = if ($Protocol -eq 'http') {
-            @(
-                '(?i)^HTTP(?:\s+Client)?$',
-                '(?i)HTTP.*Client'
-            )
-        } else {
-            @(
-                '(?i)^FTP(?:\s+Client)?$',
-                '(?i)FTP.*Client'
-            )
-        }
-        if (Select-UiaTabByPatterns -Root $root -Patterns $patterns) {
-            return $true
-        }
-        if (Test-ClientPage -Protocol $Protocol) {
+        if (-not (Select-TopTabByPatterns -Patterns (Get-ClientInfoTabPatterns) -PageReady {
+            Test-InfoPageReady
+        })) {
             return $false
         }
-        foreach ($child in [EnspEndpointServicesNative]::GetChildren($window)) {
-            if ([EnspEndpointServicesNative]::GetClassNameValue($child) -ine 'SysTabControl32') {
-                continue
-            }
-            $tabCount = [int][EnspEndpointServicesNative]::SendMessage(
-                $child,
-                0x1304,
-                [IntPtr]::Zero,
-                [IntPtr]::Zero
-            ).ToInt64()
-            for ($index = 0; $index -lt $tabCount; $index++) {
-                # TCM_SETCURSEL changes only a numeric tab index; no cross-process pointer is passed.
-                [void][EnspEndpointServicesNative]::SendMessage(
-                    $child,
-                    0x130E,
-                    [IntPtr]$index,
-                    [IntPtr]::Zero
-                )
-                Start-Sleep -Milliseconds 120
-                if (Test-ClientPage -Protocol $Protocol) {
-                    return $true
-                }
+        if (Test-ClientPage -Protocol $Protocol) {
+            return $true
+        }
+        if (Select-UiaSelectionByPatterns -Root $root -Patterns (
+            Get-ClientProtocolPatterns $Protocol
+        )) {
+            Start-Sleep -Milliseconds 220
+            if (Test-ClientPage -Protocol $Protocol) {
+                return $true
             }
         }
-        return $false
+        if (Select-ListBoxItemByScan -ListId 163 -SelectedCheck {
+            param($RequestedProtocol)
+            Test-ClientPage -Protocol $RequestedProtocol
+        } -CheckArgument $Protocol) {
+            return (Test-ClientPage -Protocol $Protocol)
+        }
+        return (Test-ClientPage -Protocol $Protocol)
     }
 
     function Get-LineCount {
@@ -1333,6 +1783,239 @@ public static class EnspEndpointServicesNative
         }
     }
 
+    function Set-NativeControlText {
+        param([IntPtr]$Handle, [string]$Value)
+        if ($Handle -eq [IntPtr]::Zero -or
+            -not [EnspEndpointServicesNative]::IsWindowEnabled($Handle)) {
+            return $false
+        }
+        return [EnspEndpointServicesNative]::SetControlText($Handle, $Value)
+    }
+
+    function Set-Ipv4ControlText {
+        param([IntPtr]$Handle, [string]$Address)
+        if ($Handle -eq [IntPtr]::Zero -or
+            -not [EnspEndpointServicesNative]::IsWindowEnabled($Handle)) {
+            return $false
+        }
+        if ([EnspEndpointServicesNative]::SetControlText($Handle, $Address)) {
+            Start-Sleep -Milliseconds 40
+            if (([EnspEndpointServicesNative]::GetControlText($Handle)).Trim() -eq $Address) {
+                return $true
+            }
+        }
+        $octets = @($Address.Split('.'))
+        if ($octets.Count -ne 4) {
+            return $false
+        }
+        $parts = New-Object System.Collections.Generic.List[object]
+        foreach ($child in [EnspEndpointServicesNative]::GetChildren($Handle)) {
+            if ([EnspEndpointServicesNative]::GetParent($child) -ne $Handle -or
+                [EnspEndpointServicesNative]::GetClassNameValue($child) -ine 'Edit') {
+                continue
+            }
+            $rect = New-Object EnspEndpointServicesNative+RECT
+            if (-not [EnspEndpointServicesNative]::GetWindowRect($child, [ref]$rect)) {
+                continue
+            }
+            $parts.Add([pscustomobject]@{
+                handle = $child
+                left = [int]$rect.Left
+            })
+        }
+        $ordered = @($parts | Sort-Object left)
+        if ($ordered.Count -ne 4) {
+            return $false
+        }
+        for ($index = 0; $index -lt 4; $index++) {
+            if (-not [EnspEndpointServicesNative]::SetControlText(
+                [IntPtr]$ordered[$index].handle,
+                $octets[$index]
+            )) {
+                return $false
+            }
+        }
+        Start-Sleep -Milliseconds 40
+        if (([EnspEndpointServicesNative]::GetControlText($Handle)).Trim() -eq $Address) {
+            return $true
+        }
+        for ($index = 0; $index -lt 4; $index++) {
+            if (([EnspEndpointServicesNative]::GetControlText(
+                [IntPtr]$ordered[$index].handle
+            )).Trim() -ne $octets[$index]) {
+                return $false
+            }
+        }
+        return $true
+    }
+
+    function Get-NativeVisibleText {
+        $values = New-Object System.Collections.Generic.List[string]
+        foreach ($child in Get-EndpointChildren) {
+            if (-not [EnspEndpointServicesNative]::IsWindowVisible($child)) {
+                continue
+            }
+            $className = [EnspEndpointServicesNative]::GetClassNameValue($child)
+            if ($className -notin @('Static', 'StatusBar')) {
+                continue
+            }
+            $value = ([EnspEndpointServicesNative]::GetControlText($child)).Trim()
+            if (-not [string]::IsNullOrWhiteSpace($value) -and
+                -not $values.Contains($value)) {
+                $values.Add($value)
+            }
+        }
+        return ($values.ToArray() -join "`n")
+    }
+
+    function Get-NewTextSince {
+        param([string]$Before, [string]$After)
+        if ($After -ceq $Before) {
+            return ''
+        }
+        if ($Before.Length -gt 0 -and
+            $After.StartsWith($Before, [StringComparison]::Ordinal)) {
+            return $After.Substring($Before.Length).Trim()
+        }
+        return $After.Trim()
+    }
+
+    function Get-NewVisibleLinesSince {
+        param([string]$Before, [string]$After)
+        $beforeLines = @(
+            $Before -split "`r?`n" |
+                Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+        )
+        return (@(
+            $After -split "`r?`n" |
+                Where-Object {
+                    -not [string]::IsNullOrWhiteSpace($_) -and
+                    $beforeLines -notcontains $_
+                }
+        ) -join "`n")
+    }
+
+    function Get-ListControlItems {
+        param([IntPtr]$Handle)
+        $items = New-Object System.Collections.Generic.List[object]
+        if ($Handle -eq [IntPtr]::Zero) {
+            return $items.ToArray()
+        }
+        $element = Get-AutomationElementFromHandle $Handle
+        if ($null -eq $element) {
+            return $items.ToArray()
+        }
+        try {
+            $all = $element.FindAll(
+                [System.Windows.Automation.TreeScope]::Descendants,
+                [System.Windows.Automation.Condition]::TrueCondition
+            )
+            for ($index = 0; $index -lt $all.Count; $index++) {
+                $item = $all.Item($index)
+                if ($null -eq $item -or
+                    $item.Current.ControlType -ne
+                        [System.Windows.Automation.ControlType]::ListItem) {
+                    continue
+                }
+                $name = ([string]$item.Current.Name).Trim()
+                if (-not [string]::IsNullOrWhiteSpace($name)) {
+                    $items.Add([pscustomobject]@{
+                        name = $name
+                        element = $item
+                    })
+                }
+            }
+        } catch {
+        }
+        return $items.ToArray()
+    }
+
+    function Select-ListControlItemByName {
+        param([IntPtr]$Handle, [string]$Name)
+        foreach ($item in @(Get-ListControlItems -Handle $Handle)) {
+            if (-not [string]::Equals($item.name, $Name, [StringComparison]::OrdinalIgnoreCase)) {
+                continue
+            }
+            try {
+                $patternObject = $null
+                if ($item.element.TryGetCurrentPattern(
+                    [System.Windows.Automation.SelectionItemPattern]::Pattern,
+                    [ref]$patternObject
+                )) {
+                    $pattern = [System.Windows.Automation.SelectionItemPattern]$patternObject
+                    $pattern.Select()
+                    Start-Sleep -Milliseconds 150
+                    return $true
+                }
+            } catch {
+                continue
+            }
+        }
+        return $false
+    }
+
+    function Wait-NativeOutputText {
+        param(
+            [IntPtr]$Handle,
+            [string]$Before,
+            [DateTime]$Deadline
+        )
+        if ($Handle -eq [IntPtr]::Zero) {
+            return [pscustomobject]@{
+                ok = $false
+                completed = $false
+                changed = $false
+                output = $Before
+            }
+        }
+        $last = $Before
+        $stable = 0
+        $changed = $false
+        while ([DateTime]::UtcNow -lt $Deadline) {
+            Start-Sleep -Milliseconds 250
+            $current = [string][EnspEndpointServicesNative]::GetControlText($Handle)
+            if ($current -cne $last) {
+                $changed = $true
+                $stable = 0
+                $last = $current
+            } else {
+                $stable++
+            }
+            if ($current -imatch '(?i)\b(?:failed|failure|error|refused|denied|invalid|timeout|cannot|unable|not found|unreachable)\b' -or
+                $current -imatch '(?:\u5931\u8d25|\u9519\u8bef|\u62d2\u7edd|\u8d85\u65f6|\u65e0\u6cd5|\u672a\u627e\u5230)') {
+                return [pscustomobject]@{
+                    ok = $false
+                    completed = $true
+                    changed = $changed
+                    output = $current
+                }
+            }
+            if ($changed -and ($current -imatch '(?i)(?:HTTP/1\.[01]\s+\d{3}|200 OK|\b226\b|\b250\b|login successful|connected|transfer complete|download complete|bytes received)' -or
+                $current -imatch '(?:\u767b\u5f55\u6210\u529f|\u8fde\u63a5\u6210\u529f|\u4e0b\u8f7d\u5b8c\u6210)')) {
+                return [pscustomobject]@{
+                    ok = $true
+                    completed = $true
+                    changed = $true
+                    output = $current
+                }
+            }
+            if ($changed -and $stable -ge 4) {
+                return [pscustomobject]@{
+                    ok = $true
+                    completed = $true
+                    changed = $true
+                    output = $current
+                }
+            }
+        }
+        return [pscustomobject]@{
+            ok = $false
+            completed = $false
+            changed = $changed
+            output = $last
+        }
+    }
+
     if ($actionName -eq 'endpoint_server_service') {
         $endpointRole = [string]$params.endpointRole
         $service = [string]$params.service
@@ -1342,14 +2025,6 @@ public static class EnspEndpointServicesNative
             $requestedAction -notin @('start', 'stop')) {
             throw 'Server service parameters are invalid.'
         }
-        $result.controls.httpTab = $null -ne (Find-UiaElement -Root $root -Patterns @(
-            '(?i)^HTTP(?:\s+(?:Server|Service))?$',
-            '(?i)HTTP.*(?:Server|Service)'
-        ) -ControlTypes @([System.Windows.Automation.ControlType]::TabItem))
-        $result.controls.ftpTab = $null -ne (Find-UiaElement -Root $root -Patterns @(
-            '(?i)^FTP(?:\s+(?:Server|Service))?$',
-            '(?i)FTP.*(?:Server|Service)'
-        ) -ControlTypes @([System.Windows.Automation.ControlType]::TabItem))
         $result.tabSelected = Select-ServiceTab -Service $service
         if (-not (Test-ServicePage -Service $service)) {
             $result.status = 'gui_unsupported'
@@ -1357,9 +2032,15 @@ public static class EnspEndpointServicesNative
             Write-WorkerResult $result
             exit 0
         }
-        $before = Read-ServiceState
-        $result.controls.startButton = $null -ne $before.startButton
-        $result.controls.stopButton = $null -ne $before.stopButton
+        $result.controls.httpTab =
+            (Find-NativeControlHandle -Id 1006 -Classes @('Button')) -ne [IntPtr]::Zero
+        $result.controls.ftpTab =
+            (Find-NativeControlHandle -Id 3007 -Classes @('Button')) -ne [IntPtr]::Zero
+        $before = Ensure-ServiceView
+        $result.controls.startButton =
+            $before.startHandle -ne [IntPtr]::Zero -or $null -ne $before.startButton
+        $result.controls.stopButton =
+            $before.stopHandle -ne [IntPtr]::Zero -or $null -ne $before.stopButton
         $result.controls.statusRegion = [bool]$before.statusRegion
         $result.beforeState = [string]$before.state
         $desiredState = if ($requestedAction -eq 'start') {
@@ -1379,13 +2060,29 @@ public static class EnspEndpointServicesNative
         } else {
             $before.stopButton
         }
-        if ($null -eq $targetButton -or -not $targetButton.Current.IsEnabled) {
+        $targetHandle = if ($requestedAction -eq 'start') {
+            $before.startHandle
+        } else {
+            $before.stopHandle
+        }
+        $targetEnabled = if ($targetHandle -ne [IntPtr]::Zero) {
+            [EnspEndpointServicesNative]::IsWindowEnabled($targetHandle)
+        } elseif ($null -ne $targetButton) {
+            [bool]$targetButton.Current.IsEnabled
+        } else {
+            $false
+        }
+        if (-not $targetEnabled) {
             $result.status = 'gui_unsupported'
             $result.message = 'The requested Server service action control is missing or disabled.'
             Write-WorkerResult $result
             exit 0
         }
-        $result.invoked = Invoke-UiaElement $targetButton
+        $result.invoked = if ($targetHandle -ne [IntPtr]::Zero) {
+            [EnspEndpointServicesNative]::SendButtonClick($targetHandle)
+        } else {
+            Invoke-UiaElement $targetButton
+        }
         if (-not $result.invoked) {
             $result.status = 'gui_unsupported'
             $result.message = 'The Server service action control could not be invoked.'
@@ -1420,20 +2117,378 @@ public static class EnspEndpointServicesNative
         if ($endpointRole -ne 'client' -or $protocol -notin @('http', 'ftp')) {
             throw 'Client request parameters are invalid.'
         }
-        $result.controls.httpTab = $null -ne (Find-UiaElement -Root $root -Patterns @(
-            '(?i)^HTTP(?:\s+Client)?$',
-            '(?i)HTTP.*Client'
-        ) -ControlTypes @([System.Windows.Automation.ControlType]::TabItem))
-        $result.controls.ftpTab = $null -ne (Find-UiaElement -Root $root -Patterns @(
-            '(?i)^FTP(?:\s+Client)?$',
-            '(?i)FTP.*Client'
-        ) -ControlTypes @([System.Windows.Automation.ControlType]::TabItem))
         $result.tabSelected = Select-ClientProtocolTab -Protocol $protocol
         if (-not (Test-ClientPage -Protocol $protocol)) {
             $result.status = 'gui_unsupported'
             $result.message = 'The Client application tab could not be selected or verified.'
             Write-WorkerResult $result
             exit 0
+        }
+        $result.controls.httpTab =
+            (Find-NativeControlHandle -Id 4000 -Classes @('Edit')) -ne [IntPtr]::Zero
+        $result.controls.ftpTab =
+            (Find-NativeControlHandle -Id 7101 -Classes @('SysIPAddress32')) -ne
+                [IntPtr]::Zero
+
+        if ($protocol -eq 'http') {
+            $httpAddressHandle = Find-NativeControlHandle -Id 4000 `
+                -Classes @('Edit') -VisibleOnly
+            $httpGoHandle = Find-NativeControlHandle -Id 4001 `
+                -Classes @('Button') -VisibleOnly
+            $httpOutputHandle = Find-NativeControlHandle -Id 4003 `
+                -Classes @('Edit') -VisibleOnly
+            if ($httpAddressHandle -ne [IntPtr]::Zero -and
+                $httpGoHandle -ne [IntPtr]::Zero -and
+                $httpOutputHandle -ne [IntPtr]::Zero) {
+                $result.controls.hostInput = $false
+                $result.controls.portInput = $false
+                $result.controls.pathInput = $true
+                $result.controls.requestButton = $true
+                $result.controls.outputArea = $true
+
+                $requestUrl = [string]$params.url
+                if ($requestUrl -notmatch '^http://') {
+                    $requestHost = [string]$params.host
+                    $requestPort = if ($null -eq $params.port) {
+                        80
+                    } else {
+                        [int]$params.port
+                    }
+                    $authority = $requestHost
+                    if ($requestPort -ne 80) {
+                        $authority = $authority + ':' + [string]$requestPort
+                    }
+                    $requestUrl = 'http://' + $authority + $requestUrl
+                }
+                if (-not (Set-NativeControlText $httpAddressHandle $requestUrl)) {
+                    $result.status = 'gui_unsupported'
+                    $result.message = 'The HTTP URL control could not be populated.'
+                    Write-WorkerResult $result
+                    exit 0
+                }
+                $initialOutput = [string][EnspEndpointServicesNative]::GetControlText(
+                    $httpOutputHandle
+                )
+                if (-not [EnspEndpointServicesNative]::IsWindowEnabled($httpGoHandle) -or
+                    -not [EnspEndpointServicesNative]::SendButtonClick($httpGoHandle)) {
+                    $result.status = 'gui_unsupported'
+                    $result.message = 'The HTTP Go button could not be invoked.'
+                    Write-WorkerResult $result
+                    exit 0
+                }
+                $result.actionInvoked = $true
+                $deadline = [DateTime]::UtcNow.AddMilliseconds($timeoutMs)
+                $outcome = Wait-NativeOutputText -Handle $httpOutputHandle `
+                    -Before $initialOutput -Deadline $deadline
+                $result.output = Get-SafeOutputText ([string]$outcome.output) 12000
+                $result.outputLineCount = Get-LineCount $result.output
+                $result.changed = [bool]$outcome.changed
+                $result.status = if ($outcome.ok) {
+                    'ok'
+                } else {
+                    'verification_failed'
+                }
+                $result.message = if ($outcome.ok) {
+                    ''
+                } elseif ($outcome.completed) {
+                    'The HTTP client reported an error or failure.'
+                } else {
+                    'The HTTP client did not produce verified output before the timeout.'
+                }
+                Write-WorkerResult $result
+                exit 0
+            }
+        }
+
+        if ($protocol -eq 'ftp') {
+            $ftpHostHandle = Find-NativeControlHandle -Id 7101 `
+                -Classes @('SysIPAddress32') -VisibleOnly
+            $ftpPortHandle = Find-NativeControlHandle -Id 7001 `
+                -Classes @('Edit') -VisibleOnly
+            $ftpUsernameHandle = Find-NativeControlHandle -Id 7002 `
+                -Classes @('Edit') -VisibleOnly
+            $ftpPasswordHandle = Find-NativeControlHandle -Id 7003 `
+                -Classes @('Edit') -VisibleOnly
+            $ftpLoginHandle = Find-NativeControlHandle -Id 7004 `
+                -Classes @('Button') -VisibleOnly
+            $ftpLogoutHandle = Find-NativeControlHandle -Id 7005 `
+                -Classes @('Button') -VisibleOnly
+            if ($ftpHostHandle -ne [IntPtr]::Zero -and
+                $ftpPortHandle -ne [IntPtr]::Zero -and
+                $ftpUsernameHandle -ne [IntPtr]::Zero -and
+                $ftpPasswordHandle -ne [IntPtr]::Zero -and
+                $ftpLoginHandle -ne [IntPtr]::Zero -and
+                $ftpLogoutHandle -ne [IntPtr]::Zero) {
+                $ftpLocalListHandle = Find-NativeControlHandle -Id 7011 `
+                    -Classes @('SysListView32') -VisibleOnly
+                $ftpServerListHandle = Find-NativeControlHandle -Id 7012 `
+                    -Classes @('SysListView32') -VisibleOnly
+                $ftpDownloadHandle = Find-NativeControlHandle -Id 7031 `
+                    -Classes @('Button') -VisibleOnly
+                $ftpLogHandle = Find-NativeControlHandle -Id 3010 -Classes @(
+                    'RichEdit20A',
+                    'RichEdit20W',
+                    'RICHEDIT50W'
+                )
+                $requestAction = [string]$params.action
+                if ($requestAction -notin @('login', 'list', 'get')) {
+                    throw 'The FTP request action is invalid.'
+                }
+
+                $result.controls.hostInput = $true
+                $result.controls.portInput = $true
+                $result.controls.usernameInput = $true
+                $result.controls.passwordInput = $true
+                $result.controls.loginButton = $true
+                $result.controls.getButton = $ftpDownloadHandle -ne [IntPtr]::Zero
+                $result.controls.outputArea =
+                    $ftpServerListHandle -ne [IntPtr]::Zero -or
+                    $ftpLogHandle -ne [IntPtr]::Zero
+
+                if ([EnspEndpointServicesNative]::IsWindowEnabled($ftpLogoutHandle) -and
+                    -not [EnspEndpointServicesNative]::IsWindowEnabled($ftpLoginHandle)) {
+                    [void][EnspEndpointServicesNative]::SendButtonClick($ftpLogoutHandle)
+                    $logoutDeadline = [DateTime]::UtcNow.AddMilliseconds(
+                        [Math]::Min(5000, $timeoutMs)
+                    )
+                    while ([DateTime]::UtcNow -lt $logoutDeadline) {
+                        Start-Sleep -Milliseconds 150
+                        if ([EnspEndpointServicesNative]::IsWindowEnabled($ftpLoginHandle) -and
+                            -not [EnspEndpointServicesNative]::IsWindowEnabled($ftpLogoutHandle)) {
+                            break
+                        }
+                    }
+                }
+
+                $ftpPort = if ($null -eq $params.port) { 21 } else { [int]$params.port }
+                if (-not (Set-Ipv4ControlText $ftpHostHandle ([string]$params.host)) -or
+                    -not (Set-NativeControlText $ftpPortHandle ([string]$ftpPort)) -or
+                    -not (Set-NativeControlText $ftpUsernameHandle ([string]$params.username)) -or
+                    -not (Set-NativeControlText $ftpPasswordHandle ([string]$params.password))) {
+                    $result.status = 'gui_unsupported'
+                    $result.message = 'The FTP connection controls could not be populated.'
+                    Write-WorkerResult $result
+                    exit 0
+                }
+
+                $initialLogText = if ($ftpLogHandle -ne [IntPtr]::Zero) {
+                    [string][EnspEndpointServicesNative]::GetControlText($ftpLogHandle)
+                } else {
+                    ''
+                }
+                $initialVisibleText = [string](Get-NativeVisibleText)
+
+                if (-not [EnspEndpointServicesNative]::IsWindowEnabled($ftpLoginHandle) -or
+                    -not [EnspEndpointServicesNative]::SendButtonClick($ftpLoginHandle)) {
+                    $result.status = 'gui_unsupported'
+                    $result.message = 'The FTP Login button is missing or disabled.'
+                    Write-WorkerResult $result
+                    exit 0
+                }
+                $result.loginInvoked = $true
+                $operationDeadline = [DateTime]::UtcNow.AddMilliseconds($timeoutMs)
+                $loginObservedText = ''
+                $loggedIn = $false
+                $failureObserved = $false
+                while ([DateTime]::UtcNow -lt $operationDeadline) {
+                    Start-Sleep -Milliseconds 250
+                    $loginEnabled =
+                        [EnspEndpointServicesNative]::IsWindowEnabled($ftpLoginHandle)
+                    $logoutEnabled =
+                        [EnspEndpointServicesNative]::IsWindowEnabled($ftpLogoutHandle)
+                    $currentLogText = if ($ftpLogHandle -ne [IntPtr]::Zero) {
+                        [string][EnspEndpointServicesNative]::GetControlText($ftpLogHandle)
+                    } else {
+                        ''
+                    }
+                    $currentVisibleText = [string](Get-NativeVisibleText)
+                    $loginObservedText =
+                        (Get-NewVisibleLinesSince $initialVisibleText $currentVisibleText) +
+                        "`n" +
+                        (Get-NewTextSince $initialLogText $currentLogText)
+                    if ($loginObservedText -imatch '(?i)\b(?:failed|failure|error|refused|denied|invalid|timeout|cannot|unable|unreachable)\b|(?:\u5931\u8d25|\u9519\u8bef|\u62d2\u7edd|\u8d85\u65f6|\u65e0\u6cd5)') {
+                        $failureObserved = $true
+                        break
+                    }
+                    if ((-not $loginEnabled -and $logoutEnabled) -or
+                        $loginObservedText -imatch '(?i)\b(?:login successful|logged in|connected|230)\b|(?:\u767b\u5f55\u6210\u529f|\u8fde\u63a5\u6210\u529f)') {
+                        $loggedIn = $true
+                        break
+                    }
+                }
+                if (-not $loggedIn) {
+                    $result.output = Get-SafeOutputText $loginObservedText 12000
+                    $result.outputLineCount = Get-LineCount $result.output
+                    $result.status = if ($failureObserved) {
+                        'verification_failed'
+                    } else {
+                        'verification_failed'
+                    }
+                    $result.message = if ($failureObserved) {
+                        'The FTP client reported a login error.'
+                    } else {
+                        'The FTP login did not complete before the timeout.'
+                    }
+                    Write-WorkerResult $result
+                    exit 0
+                }
+
+                $postLoginLogText = if ($ftpLogHandle -ne [IntPtr]::Zero) {
+                    [string][EnspEndpointServicesNative]::GetControlText($ftpLogHandle)
+                } else {
+                    ''
+                }
+                $postLoginVisibleText = [string](Get-NativeVisibleText)
+
+                if ($requestAction -eq 'login') {
+                    $result.actionInvoked = $true
+                } elseif ($requestAction -eq 'list') {
+                    $result.actionInvoked = $true
+                    $listDeadline = [DateTime]::UtcNow.AddMilliseconds(
+                        [Math]::Min(3000, $timeoutMs)
+                    )
+                    while ([DateTime]::UtcNow -lt $listDeadline) {
+                        if (@(Get-ListControlItems -Handle $ftpServerListHandle).Count -gt 0) {
+                            break
+                        }
+                        Start-Sleep -Milliseconds 200
+                    }
+                } else {
+                    if ($ftpServerListHandle -eq [IntPtr]::Zero -or
+                        $ftpDownloadHandle -eq [IntPtr]::Zero) {
+                        $result.status = 'gui_unsupported'
+                        $result.message = 'The FTP server file list or download control is missing.'
+                        Write-WorkerResult $result
+                        exit 0
+                    }
+                    $remoteName = @(([string]$params.remotePath) -split '[\\/]')[-1]
+                    $selected = $false
+                    while ([DateTime]::UtcNow -lt $operationDeadline) {
+                        if (Select-ListControlItemByName -Handle $ftpServerListHandle `
+                            -Name $remoteName) {
+                            $selected = $true
+                            break
+                        }
+                        Start-Sleep -Milliseconds 250
+                    }
+                    if (-not $selected) {
+                        $serverNames = @(
+                            Get-ListControlItems -Handle $ftpServerListHandle |
+                                ForEach-Object { $_.name }
+                        )
+                        $result.output = Get-SafeOutputText ($serverNames -join "`n") 12000
+                        $result.outputLineCount = Get-LineCount $result.output
+                        $result.status = 'verification_failed'
+                        $result.message = 'The requested FTP remote file was not found in the server file list.'
+                        Write-WorkerResult $result
+                        exit 0
+                    }
+                    $buttonDeadline = [DateTime]::UtcNow.AddMilliseconds(
+                        [Math]::Min(3000, $timeoutMs)
+                    )
+                    while ([DateTime]::UtcNow -lt $buttonDeadline) {
+                        if ([EnspEndpointServicesNative]::IsWindowEnabled($ftpDownloadHandle)) {
+                            break
+                        }
+                        Start-Sleep -Milliseconds 150
+                    }
+                    if (-not [EnspEndpointServicesNative]::IsWindowEnabled($ftpDownloadHandle) -or
+                        -not [EnspEndpointServicesNative]::SendButtonClick($ftpDownloadHandle)) {
+                        $result.status = 'gui_unsupported'
+                        $result.message = 'The FTP download button is missing or disabled.'
+                        Write-WorkerResult $result
+                        exit 0
+                    }
+                    $result.actionInvoked = $true
+                    $downloaded = $false
+                    $downloadFailure = $false
+                    while ([DateTime]::UtcNow -lt $operationDeadline) {
+                        if ($ftpLocalListHandle -ne [IntPtr]::Zero) {
+                            $localNames = @(
+                                Get-ListControlItems -Handle $ftpLocalListHandle |
+                                    ForEach-Object { $_.name }
+                            )
+                            if ($localNames -contains $remoteName) {
+                                $downloaded = $true
+                                break
+                            }
+                        }
+                        $currentLogText = if ($ftpLogHandle -ne [IntPtr]::Zero) {
+                            [string][EnspEndpointServicesNative]::GetControlText($ftpLogHandle)
+                        } else {
+                            ''
+                        }
+                        $currentVisibleText = [string](Get-NativeVisibleText)
+                        $observed =
+                            (Get-NewVisibleLinesSince $postLoginVisibleText $currentVisibleText) +
+                            "`n" +
+                            (Get-NewTextSince $postLoginLogText $currentLogText)
+                        if ($observed -imatch '(?i)\b(?:failed|failure|error|refused|denied|invalid|unable|unreachable)\b|(?:\u5931\u8d25|\u9519\u8bef|\u62d2\u7edd|\u65e0\u6cd5)') {
+                            $downloadFailure = $true
+                            break
+                        }
+                        if ($observed -imatch '(?i)\b(?:download complete|transfer complete|226)\b|(?:\u4e0b\u8f7d\u5b8c\u6210)') {
+                            $downloaded = $true
+                            break
+                        }
+                        Start-Sleep -Milliseconds 250
+                    }
+                    if (-not $downloaded) {
+                        $result.status = 'verification_failed'
+                        $result.message = if ($downloadFailure) {
+                            'The FTP client reported a download error.'
+                        } else {
+                            'The FTP download did not produce verified local output before the timeout.'
+                        }
+                        Write-WorkerResult $result
+                        exit 0
+                    }
+                }
+
+                $finalLogText = if ($ftpLogHandle -ne [IntPtr]::Zero) {
+                    [string][EnspEndpointServicesNative]::GetControlText($ftpLogHandle)
+                } else {
+                    ''
+                }
+                $logDelta = Get-NewTextSince $initialLogText $finalLogText
+                $outputParts = New-Object System.Collections.Generic.List[string]
+                if (-not [string]::IsNullOrWhiteSpace($logDelta)) {
+                    $outputParts.Add($logDelta)
+                }
+                $finalVisibleText = [string](Get-NativeVisibleText)
+                $newVisibleText = Get-NewVisibleLinesSince $initialVisibleText $finalVisibleText
+                foreach ($line in @(
+                    $newVisibleText -split "`r?`n" |
+                        Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+                )) {
+                    if (-not $outputParts.Contains($line)) {
+                        $outputParts.Add($line)
+                    }
+                }
+                foreach ($item in @(Get-ListControlItems -Handle $ftpServerListHandle)) {
+                    if (-not [string]::IsNullOrWhiteSpace($item.name) -and
+                        -not $outputParts.Contains($item.name)) {
+                        $outputParts.Add($item.name)
+                    }
+                }
+                if ($requestAction -eq 'get') {
+                    foreach ($item in @(Get-ListControlItems -Handle $ftpLocalListHandle)) {
+                        if (-not [string]::IsNullOrWhiteSpace($item.name) -and
+                            -not $outputParts.Contains($item.name)) {
+                            $outputParts.Add($item.name)
+                        }
+                    }
+                }
+                $result.output = Get-SafeOutputText (
+                    $outputParts.ToArray() -join "`n"
+                ) 12000
+                $result.outputLineCount = Get-LineCount $result.output
+                $result.changed = $true
+                $result.status = 'ok'
+                $result.message = ''
+                Write-WorkerResult $result
+                exit 0
+            }
         }
 
         $hostInput = Find-UiaInput -Root $root -Patterns (Get-HostPatterns)
@@ -1666,21 +2721,23 @@ public static class EnspEndpointServicesNative
             throw 'Endpoint log role is invalid.'
         }
         if ($endpointRole -eq 'server') {
-            $logPatterns = @(
-                '(?i)^Log(?:s)?$',
-                '(?i)^(?:System|Event|Server)?\s*Logs?$',
-                '^\u65e5\u5fd7$',
-                '^\u7cfb\u7edf\u65e5\u5fd7$',
-                '^\u4e8b\u4ef6\u65e5\u5fd7$'
+            $logPatterns = Get-LogTabPatterns
+            $result.controls.logTab = $null -ne (
+                Find-UiaElement -Root $root -Patterns $logPatterns -ControlTypes @(
+                    [System.Windows.Automation.ControlType]::TabItem
+                )
             )
-            $result.controls.logTab = $null -ne (Find-UiaElement -Root $root -Patterns $logPatterns -ControlTypes @(
-                [System.Windows.Automation.ControlType]::TabItem
-            ))
-            $result.tabSelected = Select-UiaTabByPatterns -Root $root -Patterns $logPatterns
+            $result.tabSelected = Select-TopTabByPatterns -Patterns $logPatterns -PageReady {
+                Test-LogsPageReady
+            }
             $selected = Get-SelectedTabName $root
+            $result.controls.logTab =
+                $result.controls.logTab -or
+                $result.tabSelected -or
+                (Test-LogsPageReady)
             if (-not $result.tabSelected -and
-                $selected -notmatch '(?i)log' -and
-                $selected -notmatch '^\u65e5\u5fd7$|^\u7cfb\u7edf\u65e5\u5fd7$|^\u4e8b\u4ef6\u65e5\u5fd7$') {
+                -not (Test-NamePatterns -Text $selected -Patterns $logPatterns) -and
+                -not (Test-LogsPageReady)) {
                 $result.status = 'gui_unsupported'
                 $result.message = 'The Server log tab could not be selected or verified.'
                 Write-WorkerResult $result
@@ -1690,7 +2747,15 @@ public static class EnspEndpointServicesNative
             $result.tabSelected = $false
         }
 
-        $outputArea = Get-OutputArea
+        $outputArea = if ($endpointRole -eq 'server') {
+            Get-OutputArea -PreferredIds @(3010) -PreferredClasses @(
+                'RichEdit20A',
+                'RichEdit20W',
+                'RICHEDIT50W'
+            )
+        } else {
+            Get-OutputArea
+        }
         $result.controls.outputArea = $null -ne $outputArea
         if ($null -eq $outputArea) {
             $result.status = 'gui_unsupported'

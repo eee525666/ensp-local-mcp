@@ -1630,9 +1630,10 @@ export const toolDefinitions: ToolDefinition[] = [
       "the lab must enable liveRead, processObservation, and configuration, and every " +
       "request re-enumerates the exact-title window. When autoOpenWindow is true " +
       "(default), a missing target may first be opened from topology canvas coordinates " +
-      "and verified by exact title. The worker selects the service " +
-      "tab through UIAutomation or TCM_SETCURSEL, invokes only a fixed Start/Stop " +
-      "control through InvokePattern or BM_CLICK, and requires a matching state " +
+      "and verified by exact title. The worker selects the Server information " +
+      "page and HTTP/FTP control through UIAutomation or fixed Win32 control IDs, " +
+      "invokes only a fixed Start/Stop control through InvokePattern or BM_CLICK, " +
+      "and requires a matching state " +
       "readback. It never accepts a command string, foreground mouse click, or screen " +
       "coordinate and returns ENDPOINT_GUI_UNSUPPORTED when the control contract is absent.",
     inputSchema: controlServerServiceInput,
@@ -1644,8 +1645,9 @@ export const toolDefinitions: ToolDefinition[] = [
       "through the elevated helper. HTTP accepts an http:// URL or an absolute path " +
       "with a host and port; FTP accepts fixed login, list, or get actions with host, " +
       "port, username, password, and remotePath. The lab must enable liveRead, " +
-      "processObservation, and configuration. The worker discovers the HTTP/FTP tab " +
-      "and labeled controls through UIAutomation, uses ValuePattern/WM_SETTEXT and " +
+      "processObservation, and configuration. The worker discovers the HTTP/FTP page " +
+      "through UIAutomation or fixed Win32 control IDs, populates real controls or " +
+      "labeled controls with ValuePattern/WM_SETTEXT, invokes fixed actions with " +
       "InvokePattern/BM_CLICK, and returns the verified output. FTP passwords travel " +
       "only in the authenticated helper request and per-worker stdin and are always " +
       "returned as [REDACTED]; no arbitrary CLI text or caller-supplied screen " +

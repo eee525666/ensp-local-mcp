@@ -1,6 +1,6 @@
 # eNSP MCP 实施状态
 
-更新日期：2026-12-19
+更新日期：2026-12-22
 
 | 计划阶段 | 状态 | 已完成的证据或剩余工作 |
 | --- | --- | --- |
@@ -35,6 +35,7 @@
 | 25. ACL 目的端口与高级 ACL 诊断 | 离线与隔离验收通过，待联合实机封版 | `configure_acl_rule` 新增仅限 TCP/UDP 的可选 `destinationPort`，贯通真实 MCP 二次校验、命令生成、运行态/启动态回读、幂等、删除与回滚；统一 VRP 知名端口别名与 `/32` 主机通配符 `0`/`0.0.0.0` 比较；`inspect_device(view="acl")` 同时解析 Basic、Advanced 与混合 `display acl all` 摘要。 |
 | 26. Server/Client 受控应用桥接 | 已联合验收本地封版 | 新增 `control_server_service`、`run_client_request`、`read_endpoint_logs`（21 tools / 17 inspectViews / 19 supportedChangeKinds）。通过高权限 helper 与 UIAutomation/Win32 控件消息控制 Server HTTP/FTP 服务、发起 Client HTTP/FTP 请求并读取脱敏输出/日志；不缓存 HWND、不使用前台鼠标点击或屏幕坐标，FTP 口令与日志凭据字段全程 `[REDACTED]`。Node→PowerShell 5.1 控制 JSON 使用纯 ASCII Base64-UTF8，worker 以 `-Action` 白名单在解析前固定返回契约并拒绝错配，避免中文标题在 CP936 stdin 上乱码或回退错误结构。 |
 | 27. 终端自动唤起与 helper 自启 | 代码与单测完成，实机待验收 | 拓扑设备新增 `canvasPosition`（由 `cx` / `cy` 严格解析）；7 个端点工具新增默认开启的 `autoOpenWindow`。缺窗时通过固定 `endpoint_open_window` helper 动作依次尝试精确窗口恢复、同名 UIAutomation `InvokePattern`、后台画布双击消息与带前台/边界/DPI 校验的精准双击，只有重新枚举到精确标题窗口后才重试原操作。新增纯 ASCII 的 `endpoint-open-window.ps1`、`manage-helper-autostart.ps1` 与 `start-helper.cmd`，提供首次 UAC 安装后登录免 UAC 常驻、状态查询、卸载及双击启动；不改写 `.topo`，不接受任意 CLI 或调用方坐标。 |
+| 28. Client/Server GUI 与 FTP 修复 | 代码与单测完成，实机待验收 | 4 个端点 GUI worker 统一枚举 `eNSP_Client` / `eNSP_PCServer` / `eNSP_PCClient`；Server 中文页签、HTTP/FTP 子页与日志读取改为 UIA 或真实 ControlId + 后台控件消息；Client 接入 HttpClient/FtpClient 真实控件；FTP 异常路径保持请求 protocol/requestAction 并持续脱敏。`npm test` **354/354** 全绿，实机回归待 `mcp验收`。 |
 | 实训1反馈第一批 | 代码与单测完成，等待主对话统一安排验收 | 新增无参只读 `get_server_info`，从 `package.json`、已注册工具、固定视图表和 change-kind 常量自省名称、版本、13 个工具、13 个只读视图与 13 类写能力；`plan_change` 描述明确列出全部 13 个 `change.kind`。AC6605 V200R007 的 `wlan_ap` 已分列解析 `State/STA/Uptime`，`wlan_vap` 已分列解析 `RfID/WID/BSSID/Status/Auth type/STA/SSID` 并提供 `bySsid/ssids` 聚合。`save` 遇 `System is busy` 默认最多重试 2 次、间隔 2500 ms，耗尽返回 `systemBusy:true`。`npm test` **223/223** 全绿；本批未做实机写入，实机验收保持待安排。 |
 
 阶段 1 验收结果：
@@ -361,7 +362,7 @@
 - 新增第 14 个固定只读 MCP 工具 `ping_endpoint`。Schema 仅接受 `labId`、`device`、单播 `targetIp`、`count`（1..5，默认 4）和 `timeoutMs`（3000..30000，默认 15000）；要求项目开启 `liveRead` 与 `processObservation`。
 - `ping_endpoint` 只允许拓扑中 `consolePort === null` 的 `PC`、`Server` 或 `Client` 终端。S/AR/AC/Router 等带 TCP 控制台的网络设备返回 `ENDPOINT_DEVICE_UNSUPPORTED`，并明确提示改用 `ping_device`。
 - 端点执行通过已运行的高权限 helper；helper 未运行时保持 `HELPER_UNAVAILABLE`。当前仓库的高权限 helper 实现为 `src/helper-server.ts`（由 `scripts/start-elevated-helper.ps1` 以管理员启动），helper 协议新增白名单 `endpoint_ping`，仅接收 `{ deviceTitle, targetIp, count, timeoutMs }`，不接受任意命令行字符串；固定命令 worker 为 `scripts/endpoint-ping.ps1`。
-- helper 仅匹配 `eNSP_Client` 进程所属、标题与拓扑设备名完全相同的可见顶层窗口；窗口不存在返回 `ENDPOINT_WINDOW_NOT_FOUND`。存在窗口但无命令行控件（例如仅配置面板）返回 `ENDPOINT_CONSOLE_UNSUPPORTED`。
+- helper 仅匹配 `eNSP_Client` / `eNSP_PCServer` / `eNSP_PCClient` 进程所属、标题与拓扑设备名完全相同的可见顶层窗口；窗口不存在返回 `ENDPOINT_WINDOW_NOT_FOUND`。存在窗口但无命令行控件（例如仅配置面板）返回 `ENDPOINT_CONSOLE_UNSUPPORTED`。
 - helper 在存在 `SysTabControl32` 时安全使用 `GetClientRect` 切页（避免跨进程 `TCM_GETITEMRECT` 裸指针），枚举可见 `RichEdit20A` / `RichEdit20W` / `RICHEDIT50W` 并优先 `ControlId 1084`、回退面积最大控件；记录发送前快照，使用纯 `WM_CHAR` 逐字符（10ms 间隔）+ `WM_KEYDOWN/WM_CHAR/WM_KEYUP` 回车提交固定 `ping` 命令（避免 `EM_REPLACESEL` 绕过 eNSP 输入缓冲区），轮询增量直到统计信息与 `PC>` 提示符出现、典型错误出现或达到 `timeoutMs`。`scripts/endpoint-ping.ps1` 全文保持 100% ASCII（中文统计/错误正则采用 `.NET` Unicode 转义），兼容 Windows PowerShell 5.1 / CP936。
 - 新增 `parseEndpointPingOutput`：结构化返回 `reachable`、`transmitted`、`received`、`lossPercent`、`minRttMs`、`avgRttMs`、`maxRttMs` 与 `rawExcerpt`；兼容 `4 packet(s) transmitted / received`、`Sent/Received/Lost` 和典型中文统计格式。100% 丢包返回 `reachable: false`，未配 IP/Invalid 等输出返回结构化 `ENDPOINT_PING_FAILED`。
 - `get_server_info` 在阶段 18 当时返回 14 个工具、15 个只读视图与 15 类受控写入。
@@ -378,7 +379,7 @@
 - 物理接口配置解析统一处理缩进 `#`、`---- More ----`、ANSI 清屏残余和 `return`，避免已生效地址漏判；启动配置缺少无地址物理接口块时按 addressless 处理，不把正常缺块误判为运行态/启动态不一致。
 - OSPF 配置解析严格限定 `ospf -> area` 上下文；`user-interface` 或普通接口块中的 `authentication-mode password/md5` 不再被误判为 OSPF 区域认证，也不会触发错误的 CLI 拒绝。
 - 通用 `Router` 型号仅在 `display version` 证明为 Huawei VRP 时放行，并显式排除 S/AC 型号、Routing Switch 和 Wireless Access Controller；AR 明确型号继续按精确型号匹配。
-- `endpoint-ping.ps1` 改用 eNSP 原生 `ping <targetIp>`，不传 Windows 风格 `-n`；进程查找兼容 `eNSP_Client` 与 `eNSP_PCServer`，优先命中 PC Simulator 控件 `1084`（避免误选串口控件 `1154`）、激活顶层窗口并容忍 `WM_CHAR` 未即时回显到 RichEdit 的场景，按设备实际回显统计 transmitted/received/loss/RTT，文件保持 100% ASCII。
+- `endpoint-ping.ps1` 改用 eNSP 原生 `ping <targetIp>`，不传 Windows 风格 `-n`；进程查找兼容 `eNSP_Client`、`eNSP_PCServer` 与 `eNSP_PCClient`，优先命中 PC Simulator 控件 `1084`（避免误选串口控件 `1154`）、激活顶层窗口并容忍 `WM_CHAR` 未即时回显到 RichEdit 的场景，按设备实际回显统计 transmitted/received/loss/RTT，文件保持 100% ASCII。
 - 阶段 19 当时能力矩阵为 14 个工具、15 个只读视图与 16 类受控写入（含 `configure_interface_ip`，不含 `configure_wan_zone_filter`）；README 已同步 `configure_interface_ip`、通用 Router 和 eNSP 终端 Ping 边界。
 - 阶段 19 独立验收与实机闭环结论：
   - 本地 `npm test` 与隔离副本 `<isolated-clone>`（`npm ci && npm run build && npm test`）均 **276/276** 全绿（12 suites，0 失败、0 跳过）；93 个受控文件敏感信息扫描与 `configure_wan_zone_filter` 残留扫描均 0 命中，14 个拟提交文件全部为 CRLF、`endpoint-ping.ps1` 纯 ASCII，本地 `config/labs.json` 与 11 个既有未跟踪实训脚本完好且未暂存。
@@ -437,7 +438,7 @@
 阶段 23 当前结果（已验收封版）：
 
 - helper 动作白名单新增 `health`、`endpoint_inspect`、`endpoint_configure_ipv4`、`endpoint_connect_wlan`；helper 响应现在校验协议版本、requestId、成功/错误结构。health 返回 integrity、interactive desktop、named-pipe/TCP 监听状态、observer session、GUI Bridge 版本与能力。
-- 每次 PC/STA GUI 请求都按 `eNSP_Client` / `eNSP_PCServer` 进程 ID 和精确设备标题重新枚举顶层窗口，不使用跨请求 HWND 缓存。隐藏或最小化窗口通过固定 `ShowWindow` 恢复；不可见、交互桌面不一致或控件缺失均返回结构化错误。
+- 每次 PC/STA GUI 请求都按 `eNSP_Client` / `eNSP_PCServer` / `eNSP_PCClient` 进程 ID 和精确设备标题重新枚举顶层窗口，不使用跨请求 HWND 缓存。隐藏或最小化窗口通过固定 `ShowWindow` 恢复；不可见、交互桌面不一致或控件缺失均返回结构化错误。
 - 新增第 16 个工具 `inspect_endpoint`：对已打开 PC/Server/Client/STA 读取固定 IPv4 控件。PC Simulator 已验证控件 `1004` IPv4、`1005` 掩码、`1006` 网关、`1007` MAC、`1087/1088` DNS、`1001/1086` 静态/DHCP、`1026` Apply；STA 额外返回仅在 SSID 列表与连接控件可验证时的 WLAN 状态。
 - 新增第 17 个工具 `configure_endpoint_ipv4`：仅对开启 `configuration` 的项目开放；支持 DHCP 或结构化静态 IPv4/Mask/Gateway/DNS。所有 IPv4、连续掩码、同网段网关校验在 MCP Schema 和 worker 双重执行；修改前验证全套控件，修改后精确回读，失败时按 before 快照尝试回滚并报告 `verified` / `not_possible` / `failed`。
 - 新增第 18 个工具 `connect_sta_wlan`：仅允许 STA。worker 必须通过 UIA 精确选择 SSID、识别 Connect/密码对话框并观察到 `Connected` 后才报告成功；若控件契约不完整返回 `ENDPOINT_WLAN_UNSUPPORTED`。已连接其他 SSID 时拒绝自动切换。WPA2-PSK 口令仅通过认证 helper 的 stdin 传递，结果、错误、日志和详情统一 `[REDACTED]`。
@@ -479,7 +480,7 @@
 
 - `helper-protocol.ts` 新增固定动作 `endpoint_server_service`、`endpoint_client_request` 与 `endpoint_read_logs`。Server 服务动作只接受 `server + http|ftp + start|stop`；Client 请求严格区分 HTTP URL/路径与 FTP `login|list|get`，拒绝混合字段和任意 `command`；日志动作仅接受 `server|client` 角色。`helper-client.ts` 为三类动作分别放宽等待预算，`helper-server.ts` 保留高权限与交互桌面校验并映射结构化错误。
 - `control_server_service` 仅接受拓扑模型精确为 `Server` 的设备，要求项目开启 `configuration`；`run_client_request` 仅接受精确 `Client` 且同样受配置能力门禁；`read_endpoint_logs` 仅接受 `Server` / `Client`，属于只读能力，不要求 `configuration`。三者均保持 `consolePort === null`，S/AR/AC/Router 与 PC 支持范围外的目标返回 `ENDPOINT_DEVICE_UNSUPPORTED`。
-- 新增 `scripts/endpoint-services.ps1`：每次请求都按 `eNSP_Client` / `eNSP_PCServer` 与精确标题重新枚举窗口，隐藏或最小化窗口仅通过 `ShowWindow` 恢复。HTTP/FTP 页签优先使用 UIA `SelectionItemPattern`，必要时仅以 `TCM_SETCURSEL` 传数字索引；字段通过 UIA `ValuePattern` / `WM_SETTEXT` 写入，固定按钮通过 `InvokePattern` / `BM_CLICK` 触发；不使用前台鼠标 API、跨进程裸指针、任意 CLI 或绝对屏幕坐标。
+- 新增 `scripts/endpoint-services.ps1`：每次请求都按 `eNSP_Client` / `eNSP_PCServer` / `eNSP_PCClient` 与精确标题重新枚举窗口，隐藏或最小化窗口仅通过 `ShowWindow` 恢复。中文版 Server 的“服务器信息 / 日志信息”和 Client 的“客户端信息”页先通过 UIA `SelectionItemPattern` 或真实 `SysTabControl32` 控件消息切换，再通过 `ListBox (163)` / 真实 ControlId 选择 `HttpServer` / `FtpServer` / `HttpClient` / `FtpClient`；不使用已失效的 `TCM_SETCURSEL`、前台鼠标 API、跨进程裸指针、任意 CLI 或绝对屏幕坐标。字段通过 UIA `ValuePattern` 或真实控件的 `WM_SETTEXT` 写入，固定按钮通过 `InvokePattern` 或 `BM_CLICK` 触发。
 - Server 服务仅在读到目标 `running` / `stopped` 状态后返回成功，否则返回 `ENDPOINT_GUI_UNSUPPORTED` 或 `ENDPOINT_SERVICE_FAILED`。Client HTTP 支持 `http://` URL 或 `host` + 绝对路径，FTP 支持 `login` / `list` / `get`，执行后必须观察到实际输出增量或明确成功/失败标记；输出区或固定按钮无法验证时返回结构化失败，不伪造成功。
 - FTP 口令只经已完成本地认证的 helper 请求和 worker stdin 传递。worker 返回 `credentials.password: "[REDACTED]"`，TypeScript 在结果解析前递归替换 stdout JSON 中所有字符串；错误与超时摘要同样替换。`read_endpoint_logs` 只返回最近 200 条非空行，并脱敏 `password`、`passwd`、`pwd`、`secret`、`token`、`Authorization` 与 FTP URL userinfo。
 - 联合实机验收暴露中文设备名（如 `FTP服务器`）在 Windows PowerShell 5.1 的 CP936 stdin 上乱码，并因服务 worker 的默认结果对象是 `read_logs` 而产生契约错位。现 Node 将所有控制/服务 worker JSON 编码为纯 ASCII Base64-UTF8；PowerShell 显式设置 UTF-8 无 BOM 输入输出并用 `FromBase64String + UTF8.GetString` 解码。三个 worker 入口均通过 `ValidateSet` 与独立 `-Action` 参数在解析前确定返回结构，解码后 action 必须与参数精确一致，未知或错配动作不会 fallback；`endpoint-ping.ps1` 继续使用 Unicode 环境变量并关闭未使用的 stdin。真实 PowerShell 子进程回归覆盖中文标题及全部七个 worker 动作路径。
@@ -501,7 +502,7 @@
 - `topology.ts` 为设备新增 `canvasPosition: { x, y } | null`，直接解析 `.topo` 中成对的 `cx` / `cy`；缺省保持 `null`，只有一侧存在、格式非法或数值非有限时返回 `TOPOLOGY_INVALID`。`get_topology`、`get_device` 与 MCP 结构化拓扑结果会自动暴露该字段。
 - `ping_endpoint`、`inspect_endpoint`、`configure_endpoint_ipv4`、`connect_sta_wlan`、`control_server_service`、`run_client_request`、`read_endpoint_logs` 均新增 `autoOpenWindow: boolean`，默认 `true`。首次 helper 调用只执行原固定动作；仅当精确窗口未找到且允许自动唤起时，应用层才调用固定 `endpoint_open_window` 动作，并在精确标题窗口校验成功之后重试原动作用于一次。失败立即返回 `ENDPOINT_WINDOW_OPEN_FAILED`，不继续设备操作；`autoOpenWindow: false` 保持旧行为。
 - `helper-protocol.ts` / `helper-client.ts` / `helper-server.ts` 增加固定 `endpoint_open_window` 动作，参数只允许受控设备标题、有限画布坐标和超时预算，不接受任意命令或调用方屏幕坐标。`health.guiBridge` 新增 `automaticWindowOpen: true` 与 `exactTitleWindowVerification: true`；升级后需重启管理员 helper 才会加载新动作。
-- 新增 `scripts/endpoint-open-window.ps1`，保持纯 ASCII、UTF-8 无 BOM CRLF 与 PowerShell 5.1 兼容。每次请求重新枚举 `eNSP_Client` / `eNSP_PCServer` 精确标题窗口：已存在则受控恢复；否则优先尝试主窗口同名、可调用的 UIAutomation `InvokePattern`。仍不命中时，按拓扑坐标计算 DPI 后画布位置，先发送后台 `WM_LBUTTONDBLCLK`；只有无法完成时才确认 eNSP 主窗口位于前台、计算点同时位于画布与主窗口边界内，执行短时精准双击并在 `finally` 中恢复原光标。所有路径都轮询重新枚举精确标题窗口作为唯一成功条件；若出现新的不同标题窗口，立即终止后续兜底，不操作错误窗口。
+- 新增 `scripts/endpoint-open-window.ps1`，保持纯 ASCII、UTF-8 无 BOM CRLF 与 PowerShell 5.1 兼容。每次请求重新枚举 `eNSP_Client` / `eNSP_PCServer` / `eNSP_PCClient` 精确标题窗口：已存在则受控恢复；否则优先尝试主窗口同名、可调用的 UIAutomation `InvokePattern`。仍不命中时，按拓扑坐标计算 DPI 后画布位置，先发送后台 `WM_LBUTTONDBLCLK`；只有无法完成时才确认 eNSP 主窗口位于前台、计算点同时位于画布与主窗口边界内，执行短时精准双击并在 `finally` 中恢复原光标。所有路径都轮询重新枚举精确标题窗口作为唯一成功条件；若出现新的不同标题窗口，立即终止后续兜底，不操作错误窗口。
 - 原有 `endpoint-control.ps1`、`endpoint-services.ps1`、`endpoint-ping.ps1` 继续保持零鼠标点击、零坐标触发与零任意 CLI；坐标兜底隔离在 `endpoint-open-window.ps1`，且不含跨请求 HWND 缓存。
 - 新增 `scripts/manage-helper-autostart.ps1` 与 `scripts/start-helper.cmd`，并注册 `npm run helper:install-autostart` / `helper:uninstall-autostart` / `helper:autostart-status`。安装逻辑动态解析当前仓库、Node 与配置路径，以当前用户交互式最高权限（`RunLevel Highest`）注册登录触发计划任务；仅首次安装需要 UAC，之后由任务调用 `start-elevated-helper.ps1 -NoElevationRequest` 后台启动。状态查询只读返回任务安装、运行等级、最近执行结果、helper 监听与命名管道状态，不含令牌；`start-helper.cmd` 可直接双击完成一次 UAC 启动。
 - `get_server_info` 能力矩阵保持 **21 tools / 17 inspectViews / 19 supportedChangeKinds**，并新增 `endpointCapabilities.windowAutoOpen`（默认开启、依赖拓扑坐标、精确标题校验）。
@@ -513,3 +514,21 @@
   - 只读 `npm run helper:autostart-status`：返回 `installed: false`、`state: "not_installed"`、`configurationReadable: true`（未执行 install/uninstall，未泄露令牌）。
   - 新版管理员 helper（PID `22532`，`127.0.0.1:65521` LISTENING）：`npm run helper:ping` 返回 `protocolVersion: 1`、`guiBridge.automaticWindowOpen: true`、`guiBridge.exactTitleWindowVerification: true`。
   - 实机 `campus-lifecycle-test`（`PC1` `canvasPosition: { x: 464, y: 725 }`、`PC2` `canvasPosition: { x: 623.02002, y: 731.560059 }`）：`get_device` 准确返回拓扑画布坐标；`ping_endpoint(PC1/PC2, autoOpenWindow=false)` 与默认 `autoOpenWindow=true` 均精确命中窗口（`controlId: 1084`、`pingCompleted: true`、`transmitted: 5`、`received: 0`、`lossPercent: 100`）；当前运行中的 `campus-lifecycle-test` 已由 eNSP 预创建隐藏 PC/STA 窗口句柄并通过 `ShowWindow` 恢复，`autoOpenWindow=false` 拒绝 `ENDPOINT_WINDOW_NOT_FOUND` 及坐标唤起失败不重试语义由 `app.test.ts` 与 `endpoint.test.ts` 回归锁定。`campus` 全程保持只读未触碰。
+
+阶段 28 当前结果（已验收本地封版）：
+
+- Client 窗口识别：`scripts/endpoint-control.ps1`、`endpoint-open-window.ps1`、`endpoint-ping.ps1` 与 `endpoint-services.ps1` 统一按 `eNSP_Client`、`eNSP_PCServer`、`eNSP_PCClient` 重新枚举顶层窗口。隐藏或最小化窗口仅通过固定 `ShowWindow` 恢复；`endpoint-open-window.ps1` 仍只查找 `eNSP_Client` 主画布窗口，避免把 Client 子窗口误当主窗口。每次请求继续使用进程名 + 精确设备标题校验，不缓存句柄。
+- Server 中文 GUI 契约：只读实测确认 `Server1` 属于 `eNSP_PCServer`，顶层 `SysTabControl32` 为 ControlId `2021`，HTTP 服务控件为 `3010/3007/3012`，FTP 服务控件为 `1010/1006/1015`，协议由 `ListBox (163)` 选择，日志区为 `RichEdit20W 3010`。`endpoint-services.ps1` 补齐“服务器信息 / Server Information”“日志信息 / Logs”等中英文标签，优先使用真实 ControlId；UIA `SelectionItemPattern` 不可用时，仅向已确认的 `SysTabControl32` / `ListBox (163)` 发送后台 `WM_LBUTTONDOWN` / `WM_LBUTTONUP`，不再依赖对 MFC 对话框无效的 `TCM_SETCURSEL`。实机 UIA 后代集合为空时，`Test-ServicePage` 会用可见 `Button` ControlId 验证当前协议页；该回退修复了 Server1 的 HTTP/FTP 页签误判，并由独立回归用例锁定。
+- Client HTTP/FTP 契约：只读实测确认 `Client1` 属于 `eNSP_PCClient`；HTTP 使用 `Edit 4000`、Go `Button 4001`、输出 `Edit 4003`，FTP 使用 Host `SysIPAddress32 7101`、Port `7001`、Username `7002`、Password `7003`、Login `7004`、Logout `7005`、本地/服务器列表 `7011/7012`、下载 `7031` 与日志 `RichEdit20W 3010`。worker 优先走真实 ControlId，并保留中英文 UIA 标签回退；固定动作覆盖 HTTP 请求与 FTP `login/list/get`。
+- FTP 失败路径契约：worker 在读取请求后、任何早退或异常之前即固定 `protocol` 与 `requestAction`，因此窗口未找到、控件缺失、执行失败等结果仍保持请求的 `ftp` 与动作。`src/endpoint.ts` 与 `src/helper-server.ts` 对 worker 结果执行严格一致性校验，递归脱敏后再检查 `action/protocol/requestAction`；不匹配返回结构化 `ENDPOINT_REQUEST_FAILED`，详情仅含请求值与返回值。FTP 口令继续只经认证 helper 与 stdin 传递，响应、错误和日志均为 `[REDACTED]`。
+- 回归覆盖：新增 4 个 worker 的 `eNSP_PCClient` 枚举断言、Server/Client 真实 ControlId 与中英文文本契约、后台控件消息与无前台鼠标安全门禁、纯 ASCII 及 Windows PowerShell 5.1 AST 检查、FTP `window_not_found` 的 protocol/requestAction 保真、递归口令脱敏，以及 worker 返回错误协议时拒绝进入状态分支。
+- 本地验证：`npm run build` 通过；`npm test` **354/354** 全绿（12 suites，0 失败，0 跳过）。拟跟踪修改文件保持 UTF-8 无 BOM CRLF，4 个端点 PowerShell worker 均保持 100% 纯 ASCII；未触碰 `campus`、本地 `config/labs.json`、原有 11 个未跟踪实训脚本及 3 个 ee 临时文件，未 commit、未 push。
+- 本地实机复核（`ee-acl-lab` / `Server1`，新版高权限 helper）：精确标题窗口恢复成功；HTTP 幂等 `stop` 返回 `stopped→stopped`；FTP `stop → start → stop` 返回 `stopped→stopped`、`stopped→running`、`running→stopped`，三个阶段均 `status=ok` 并恢复初始状态。修正后的映射已使 HTTP 启动真正调用 `3007` 控件；当前 Server1 未配置 HTTP 文件根目录，eNSP 日志明确记录 `HttpServer:Please select a file directory as HTTP server root`，因此验收 HTTP 正向启动前需先人工设置有效根目录；无根目录时工具不得报告 `running`，该条件与页签/ControlId 修复无关。
+- 阶段 28 独立验收结论：
+  - 离线与隔离复核：本地 `npm test` 与隔离副本（`npm ci && npm run build && npm test`）均 **354/354** 全绿（12 suites，0 失败、0 跳过）；10 个拟提交文件全 UTF-8 无 BOM CRLF、`git diff --check` 通过；4 个 `.ps1` 均 100% 纯 ASCII 且通过 PS 5.1 AST 检查；105 个受控文件敏感信息扫描 0 命中；本地 `config/labs.json`、原有 11 个实训脚本及 3 个未跟踪临时文件完好未暂存。
+  - 管理员 helper（PID `6744`，`127.0.0.1:65521` LISTENING）：`npm run helper:ping` 返回 `protocolVersion: 1`、`serverServiceControl: true`、`clientApplications: ["http", "ftp"]`、`endpointLogReads: true`。
+  - `ee-acl-lab` 实机闭环：
+    - `Client1` / `Client2` / `Client3` `inspect_endpoint`：均识别 `eNSP_PCClient`、精确标题命中、`ShowWindow` 恢复正常（`192.168.1.1` / `192.168.1.2` / `192.168.1.3`）。
+    - `Server1` `control_server_service`：HTTP 幂等 `stop` 返回 `status: "ok"`、`beforeState: "stopped"`、`afterState: "stopped"`、`changed: false`、`invoked: false`、`tabSelected: true`，五项 `controls`（`httpTab/ftpTab/startButton/stopButton/statusRegion`）均为 `true`；FTP `stop -> start -> stop` 返回 `stopped -> stopped`、`stopped -> running`（`changed: true, invoked: true`）、`running -> stopped`（`changed: true, invoked: true`），三阶段均 `status: "ok"` 并恢复 `stopped`。
+    - `Server1` `read_endpoint_logs`：返回 `status: "ok"`、`lineCount: 4`，含 `HttpServer:Please select a file directory as HTTP server root`（HTTP 正向 `start` 进入 `running` 需先在 `Server1` 界面人工设置有效 HTTP 根目录，无根目录时不伪报 `running`）。
+    - `Client1` `run_client_request`：HTTP 返回 `status: "ok"`、`protocol: "http"`、`requestAction: "request"`、`actionInvoked: true`、`output: "Please wait..."`；FTP `login` / `list` / `get` 失败路径严格保留 `protocol: "ftp"`、对应 `requestAction` 及 `credentials.password: "[REDACTED]"`，零明文口令泄露。`campus` 全程保持只读未触碰。

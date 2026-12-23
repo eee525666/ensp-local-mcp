@@ -397,6 +397,23 @@ async function main(): Promise<void> {
             "The endpoint service worker returned a mismatched action.",
           );
         }
+        const expectedRequestAction =
+          params.protocol === "http" ? "request" : params.action;
+        if (
+          result.protocol !== params.protocol ||
+          result.requestAction !== expectedRequestAction
+        ) {
+          throw new AppError(
+            "ENDPOINT_REQUEST_FAILED",
+            "The endpoint service worker returned a mismatched Client protocol or request action.",
+            {
+              requestedProtocol: params.protocol,
+              returnedProtocol: result.protocol,
+              requestedRequestAction: expectedRequestAction,
+              returnedRequestAction: result.requestAction,
+            },
+          );
+        }
         if (result.status === "window_not_found") {
           throw new AppError(
             "ENDPOINT_WINDOW_NOT_FOUND",
