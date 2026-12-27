@@ -5,6 +5,8 @@
 ![Tests: 365 passing](https://img.shields.io/badge/Tests-365_passing-brightgreen.svg)
 ![Tested on Huawei eNSP V1.2.00.510 / Windows](https://img.shields.io/badge/Tested%20on-Huawei%20eNSP%20V1.2.00.510%20%2F%20Windows-blue.svg)
 
+![eNSP Local MCP v0.3.0 demo: batch plan/apply and verified endpoint ping](assets/demo-v0.3.0.gif)
+
 `eNSP Local MCP` 是一个面向 Huawei eNSP 实验环境的 Windows MCP Server。它把
 `.topo` 拓扑、设备只读诊断和固定 Schema 的受控配置变更暴露给 MCP 客户端，同时把
 任意 CLI 透传、隐式模式切换和不可验证的“伪成功”排除在外。
