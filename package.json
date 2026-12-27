@@ -1,6 +1,6 @@
 {
   "name": "ensp-local-mcp",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "private": true,
   "description": "Windows MCP server for safe, schema-controlled workflows in Huawei eNSP labs",
   "license": "MIT",
