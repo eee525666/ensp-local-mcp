@@ -2,7 +2,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 ![Node >= 24](https://img.shields.io/badge/Node.js-%3E%3D_24-5FA04E.svg)
-![Tests: 353 passing](https://img.shields.io/badge/Tests-353_passing-brightgreen.svg)
+![Tests: 365 passing](https://img.shields.io/badge/Tests-365_passing-brightgreen.svg)
 ![Tested on Huawei eNSP V1.2.00.510 / Windows](https://img.shields.io/badge/Tested%20on-Huawei%20eNSP%20V1.2.00.510%20%2F%20Windows-blue.svg)
 
 `eNSP Local MCP` 是一个面向 Huawei eNSP 实验环境的 Windows MCP Server。它把
@@ -11,7 +11,7 @@
 
 ## 中文简介与 3 步快速上手
 
-面向国内网络工程师、教师和学生的本地 eNSP 实验助手：通过受控 MCP 工具读取拓扑与设备状态，并对隔离实验执行可验证的网络配置。当前提供 **21 个 MCP 工具、17 个只读设备视图和 19 类受控写入能力**，配置写入采用 **6 阶段事务 + 运行态/启动态双态回滚**，并拒绝任意 CLI 透传。
+面向国内网络工程师、教师和学生的本地 eNSP 实验助手：通过受控 MCP 工具读取拓扑与设备状态，并对隔离实验执行可验证的网络配置。当前提供 **22 个 MCP 工具、17 个只读设备视图和 20 类受控写入能力**，配置写入采用 **6 阶段事务 + 运行态/启动态双态回滚**，并拒绝任意 CLI 透传。
 
 1. **安装与构建**
 
@@ -76,7 +76,7 @@ software, configurations, data, and third-party rights.
 | 型号 | 角色 | 已验证能力 |
 | --- | --- | --- |
 | Huawei S5700 | 三层交换机 | 拓扑/控制台身份、只读诊断、VLAN、Access/Trunk、Vlanif IPv4、VRRP、STP、静态路由、OSPF network/区域认证、DHCP 地址池 |
-| Huawei AR2220（VRP 5.130 / AR2200 V200R003C00） | 路由器 | 只读诊断、ping、静态路由、OSPF network/区域认证、DHCP 地址池、NAT outbound/server；ACL 规则、接口 traffic-filter 与脱敏配置分段已实现，实机待验收 |
+| Huawei AR2220（VRP 5.130 / AR2200 V200R003C00） | 路由器 | 只读诊断、ping、静态路由、OSPF network/区域认证、DHCP 地址池、NAT outbound/server/static；ACL 规则、接口 traffic-filter 与脱敏配置分段已实现，实机待验收 |
 | Huawei AC6005（VRP 5.160 / AC6005 V200R007C10SPC300） | 无线控制器 | VLAN、Vlanif IPv4、CAPWAP 源接口、V200R007+ WLAN 模板、WLAN 只读诊断 |
 
 测试还覆盖 S5700、AR2220、AC6005 的型号准入差异。交换机专属、路由器专属和 AC
@@ -84,12 +84,12 @@ software, configurations, data, and third-party rights.
 
 ## 能力总览
 
-当前公开 **21 个 MCP 工具**、**17 个只读设备视图**和 **19 类网络设备受控写入**。
+当前公开 **22 个 MCP 工具**、**17 个只读设备视图**和 **20 类网络设备受控写入**。
 其中包含 7 个通过高权限 helper 访问 PC/Server/Client/STA 窗口的端点工具；目标
 窗口尚未打开时，这些工具默认使用拓扑中的 `cx` / `cy` 坐标，经高权限 helper
 受控唤起并重新校验精确窗口标题。
 
-### 21 个工具
+### 22 个工具
 
 | 工具 | 类型 | 说明 |
 | --- | --- | --- |
@@ -112,6 +112,7 @@ software, configurations, data, and third-party rights.
 | `open_lab` | 生命周期 | 通过高权限辅助进程打开注册拓扑 |
 | `start_lab` | 生命周期 | 启动已打开的隔离测试实验 |
 | `get_operation` | 生命周期 | 查询异步操作进度和结果 |
+| `batch_plan_and_apply` | 配置批处理 | 对同一设备顺序规划并应用 1..25 条固定受控变更，默认整批保存一次并在失败时逆序补偿 |
 | `plan_change` | 配置 | 生成一次性、可检查的固定 Schema 变更计划 |
 | `apply_change` | 配置 | 消费计划并执行六阶段事务 |
 
@@ -267,7 +268,7 @@ npm run helper:autostart-status
   所有 `password`、`pass-phrase`、`pre-shared-key`、`authentication-mode`、
   `cipher`、`community`、`secret` 等敏感字段统一返回 `[REDACTED]`；配置原文不返回。
 
-### 19 类受控写入
+### 20 类受控写入
 
 | `change.kind` | 适用范围 | 主要用途 |
 | --- | --- | --- |
@@ -288,8 +289,22 @@ npm run helper:autostart-status
 | `configure_ospf_area_auth` | S 系列、AR 系列 | 设置/删除 OSPF 区域认证 |
 | `configure_nat_outbound` | AR 系列 | 配置 Easy IP 或 address-group NAT 出向绑定 |
 | `configure_nat_server` | AR 系列 | 增删精确的 TCP/UDP NAT Server 映射 |
+| `configure_nat_static` | AR 系列 | 在接口上增删静态一对一 NAT，支持默认主机映射或显式连续掩码 |
 | `configure_acl_rule` | S 系列、AR 系列 | 配置固定的基本/高级 IPv4 ACL 规则；TCP/UDP 支持精确 `destinationPort` |
 | `configure_interface_traffic_filter` | AR2220 | 在路由器接口绑定/解绑 inbound/outbound traffic-filter |
+
+`batch_plan_and_apply` 只接受同一 `labId` 与精确 `deviceId`，复用全部固定
+`change.kind` Schema，不接收命令字符串。`dryRun` 默认 `false`，仅预检和规划而不
+写入；`saveAtEnd` 与 `rollbackOnFailure` 默认均为 `true`。中间变更使用
+`apply_without_save`，整批最多保存一次；任一后续变更或最终保存失败时，已成功项按
+逆序执行各自捕获的安全回滚，并在需要时尝试恢复启动态同步，报告不会把未确认的清理
+伪报为成功。
+
+`configure_nat_static` 使用固定 arity 的
+`nat static global <globalIp> inside <insideIp>` 命令模板。省略 `netmask` 时按
+`255.255.255.255` 归一化；显式掩码必须连续。规划阶段会核对接口存在、精确映射和
+同一接口上的地址冲突，运行态与启动态解析支持省略 `/32` 掩码的 VRP 回显，删除与
+保存失败恢复均使用精确 `undo` 模板。
 
 `configure_acl_rule` 的高级 ACL 支持可选 `destinationPort`（1..65535，仅限 TCP/UDP）。
 回读会把 AR2220 的常见知名端口名（如 `www`/`http`、`ftp`/`ftp-data`、`telnet`、

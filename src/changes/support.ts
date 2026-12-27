@@ -23,6 +23,7 @@ import {
 import type {
   BaseStoredConfigurationPlan,
   DeviceIdentityAssessment,
+  VlanChangeRequest,
 } from "../configuration-contract.js";
 import {
   normalizedAccessObservation,
@@ -150,6 +151,7 @@ export class ConfigurationChangeSupport {
     const routerOnlyChange =
       plan.kind === "configure_nat_outbound" ||
       plan.kind === "configure_nat_server" ||
+      plan.kind === "configure_nat_static" ||
       plan.kind === "configure_interface_ip" ||
       plan.kind === "configure_interface_traffic_filter";
     const aclRuleChange = plan.kind === "configure_acl_rule";
@@ -208,6 +210,37 @@ export class ConfigurationChangeSupport {
     this.assertPlanIdentity(plan, identity);
     await this.assertRuntimeReady(consolePort);
     return { lab, topology, device, consolePort, identity };
+  }
+
+  async preflightBatchTarget(
+    labId: string,
+    deviceId: string,
+    kinds: VlanChangeRequest["change"]["kind"][],
+  ): Promise<ExecutionTarget> {
+    const flags = kinds.map(batchTargetFlags);
+    const target = await this.preparePlanningTarget(
+      labId,
+      deviceId,
+      flags.some((entry) => entry.allowRouter),
+      flags.some((entry) => entry.allowAc),
+      flags.some((entry) => entry.allowSwitch),
+    );
+    if (target.device.id !== deviceId) {
+      throw new AppError(
+        "CHANGE_PRECONDITION_FAILED",
+        "Batch configuration requires the exact topology deviceId.",
+        { requestedDeviceId: deviceId, resolvedDeviceId: target.device.id },
+      );
+    }
+    for (const flagsForKind of flags) {
+      this.assertSupportedTarget(
+        target.device,
+        flagsForKind.allowRouter,
+        flagsForKind.allowAc,
+        flagsForKind.allowSwitch,
+      );
+    }
+    return target;
   }
 
   assertAccessInterfaceCanChange(
@@ -792,4 +825,48 @@ function sameNumberArray(left: number[], right: number[]): boolean {
     left.length === right.length &&
     left.every((value, index) => value === right[index])
   );
+}
+
+function batchTargetFlags(
+  kind: VlanChangeRequest["change"]["kind"],
+): {
+  allowRouter: boolean;
+  allowAc: boolean;
+  allowSwitch: boolean;
+} {
+  if (
+    kind === "configure_capwap_source" ||
+    kind === "configure_wlan_service" ||
+    kind === "configure_wlan_ap"
+  ) {
+    return { allowRouter: false, allowAc: true, allowSwitch: false };
+  }
+  if (
+    kind === "configure_nat_outbound" ||
+    kind === "configure_nat_server" ||
+    kind === "configure_nat_static" ||
+    kind === "configure_interface_ip" ||
+    kind === "configure_interface_traffic_filter"
+  ) {
+    return { allowRouter: true, allowAc: false, allowSwitch: false };
+  }
+  if (
+    kind === "assign_access_vlan" ||
+    kind === "allow_trunk_vlans" ||
+    kind === "configure_port_isolation" ||
+    kind === "create_vlan" ||
+    kind === "configure_vlanif_ip"
+  ) {
+    return { allowRouter: false, allowAc: true, allowSwitch: true };
+  }
+  if (
+    kind === "configure_static_route" ||
+    kind === "configure_ospf_network" ||
+    kind === "configure_ospf_area_auth" ||
+    kind === "configure_dhcp_pool" ||
+    kind === "configure_acl_rule"
+  ) {
+    return { allowRouter: true, allowAc: false, allowSwitch: true };
+  }
+  return { allowRouter: false, allowAc: false, allowSwitch: true };
 }

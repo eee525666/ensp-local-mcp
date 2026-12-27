@@ -27,7 +27,7 @@ export const consoleViewCommands = {
   wlan_ap: "display ap all",
   wlan_vap: "display vap all",
   wlan_station: "display station all",
-  nat: "display nat outbound + display nat server",
+  nat: "display nat outbound + display nat server + display nat static",
   acl: "display acl all",
   switchport: "display port vlan + display current-configuration",
   configuration: "display current-configuration + display saved-configuration",
@@ -1040,6 +1040,13 @@ export interface NatServerEntry {
   insidePort: number;
 }
 
+export interface NatStaticEntry {
+  interfaceName: string;
+  globalIp: string;
+  insideIp: string;
+  netmask: string;
+}
+
 export interface NatOutboundObservation extends NatOutboundEntry {
   exists: boolean;
   prompt: string;
@@ -1047,6 +1054,12 @@ export interface NatOutboundObservation extends NatOutboundEntry {
 }
 
 export interface NatServerObservation extends NatServerEntry {
+  exists: boolean;
+  prompt: string;
+  output: string;
+}
+
+export interface NatStaticObservation extends NatStaticEntry {
   exists: boolean;
   prompt: string;
   output: string;
@@ -1061,13 +1074,22 @@ export interface NatServerRequest {
   insidePort: number;
 }
 
+export interface NatStaticRequest {
+  interfaceName: string;
+  globalIp: string;
+  insideIp: string;
+  netmask: string;
+}
+
 export interface NatTableObservation {
   outboundEntries: NatOutboundEntry[];
   serverEntries: NatServerEntry[];
+  staticEntries: NatStaticEntry[];
   addressGroupEntries: NatAddressGroupEntry[];
   aclEntries: NatAclEntry[];
   outboundCount: number;
   serverCount: number;
+  staticCount: number;
   prompt: string;
   output: string;
 }
@@ -1076,8 +1098,10 @@ export interface NatInspectionObservation extends NatTableObservation {
   kind: "nat";
   outboundEntries: NatOutboundEntry[];
   serverEntries: NatServerEntry[];
+  staticEntries: NatStaticEntry[];
   outboundCount: number;
   serverCount: number;
+  staticCount: number;
 }
 
 export interface NatAclTableObservation {
@@ -1154,6 +1178,43 @@ export interface NatServerPersistenceResult {
   status: "verified" | "verification_failed" | "failed";
   before: NatServerObservation;
   after: NatServerObservation | null;
+  output: string;
+  error?: {
+    code: string;
+    message: string;
+    details: Record<string, unknown>;
+  };
+}
+
+export interface NatStaticApplyResult {
+  status: "verified" | "verification_failed" | "failed";
+  mutationAttempted: boolean;
+  before: NatStaticObservation;
+  after: NatStaticObservation | null;
+  output: string;
+  error?: {
+    code: string;
+    message: string;
+    details: Record<string, unknown>;
+  };
+}
+
+export interface NatStaticRollbackResult {
+  status: "verified" | "not_needed" | "failed";
+  before: NatStaticObservation;
+  after: NatStaticObservation | null;
+  output: string;
+  error?: {
+    code: string;
+    message: string;
+    details: Record<string, unknown>;
+  };
+}
+
+export interface NatStaticPersistenceResult {
+  status: "verified" | "verification_failed" | "failed";
+  before: NatStaticObservation;
+  after: NatStaticObservation | null;
   output: string;
   error?: {
     code: string;
@@ -1662,6 +1723,49 @@ export interface DeviceConfigurator {
     insideIp: string;
     insidePort: number;
   }): Promise<NatServerPersistenceResult>;
+  readNatStatic(input: {
+    port: number;
+    expectedModel: string;
+    interfaceName: string;
+    globalIp: string;
+    insideIp: string;
+    netmask: string;
+  }): Promise<NatStaticObservation>;
+  readSavedNatStatic(input: {
+    port: number;
+    expectedModel: string;
+    interfaceName: string;
+    globalIp: string;
+    insideIp: string;
+    netmask: string;
+  }): Promise<NatStaticObservation>;
+  applyNatStatic(input: {
+    port: number;
+    expectedModel: string;
+    operation: "add" | "remove";
+    interfaceName: string;
+    globalIp: string;
+    insideIp: string;
+    netmask: string;
+  }): Promise<NatStaticApplyResult>;
+  rollbackNatStatic(input: {
+    port: number;
+    expectedModel: string;
+    interfaceName: string;
+    globalIp: string;
+    insideIp: string;
+    netmask: string;
+    restoreExists: boolean;
+  }): Promise<NatStaticRollbackResult>;
+  persistNatStatic(input: {
+    port: number;
+    expectedModel: string;
+    expectedExists: boolean;
+    interfaceName: string;
+    globalIp: string;
+    insideIp: string;
+    netmask: string;
+  }): Promise<NatStaticPersistenceResult>;
   readAclRule(input: {
     port: number;
     expectedModel: string;
@@ -4434,6 +4538,7 @@ export function parseNatConfiguration(
   const normalized = output.replace(/\r\n?/g, "\n");
   const outboundEntries: NatOutboundEntry[] = [];
   const serverEntries: NatServerEntry[] = [];
+  const staticEntries: NatStaticEntry[] = [];
   const addressGroupEntries: NatAddressGroupEntry[] = [];
   const aclEntries: NatAclEntry[] = [];
   let currentInterface: string | null = null;
@@ -4494,7 +4599,10 @@ export function parseNatConfiguration(
       currentAcl = null;
       continue;
     }
-    if (indentation === 0 && !/^nat\s+(?:outbound|server)\b/i.test(trimmed)) {
+    if (
+      indentation === 0 &&
+      !/^nat\s+(?:outbound|server|static)\b/i.test(trimmed)
+    ) {
       currentInterface = null;
       currentAcl = null;
       currentAddressGroup = null;
@@ -4553,6 +4661,28 @@ export function parseNatConfiguration(
           insideIp,
           insidePort: insidePortNumber,
         });
+        continue;
+      }
+      const staticMatch =
+        /^nat\s+static\s+global\s+(\S+)\s+inside\s+(\S+)(?:\s+netmask\s+(\S+))?\s*$/i.exec(
+          trimmed,
+        );
+      if (staticMatch) {
+        const globalIp = staticMatch[1];
+        const insideIp = staticMatch[2];
+        const netmask = staticMatch[3] ?? "255.255.255.255";
+        if (
+          globalIp !== undefined &&
+          insideIp !== undefined &&
+          ipv4PrefixFromMask(netmask) !== null
+        ) {
+          staticEntries.push({
+            interfaceName: currentInterface,
+            globalIp,
+            insideIp,
+            netmask,
+          });
+        }
       }
       continue;
     }
@@ -4599,10 +4729,12 @@ export function parseNatConfiguration(
   return {
     outboundEntries,
     serverEntries,
+    staticEntries,
     addressGroupEntries,
     aclEntries,
     outboundCount: outboundEntries.length,
     serverCount: serverEntries.length,
+    staticCount: staticEntries.length,
     prompt,
     output,
   };
@@ -4719,6 +4851,80 @@ function parseNatServerBlockEntries(output: string): NatServerEntry[] {
   return entries;
 }
 
+function parseNatStaticBlockEntries(output: string): NatStaticEntry[] {
+  const configured = parseNatConfiguration(output, "").staticEntries;
+  if (configured.length > 0) {
+    return configured;
+  }
+  const entries: NatStaticEntry[] = [];
+  let current:
+    | {
+        interfaceName: string;
+        globalIp?: string;
+        insideIp?: string;
+        netmask?: string;
+      }
+    | null = null;
+  const flush = (): void => {
+    if (
+      current !== null &&
+      current.globalIp !== undefined &&
+      current.insideIp !== undefined
+    ) {
+      entries.push({
+        interfaceName: current.interfaceName,
+        globalIp: current.globalIp,
+        insideIp: current.insideIp,
+        netmask: current.netmask ?? "255.255.255.255",
+      });
+    }
+    current = null;
+  };
+  for (const line of output.split("\n")) {
+    const interfaceMatch = /^\s*Interface\s*:\s*(\S+)\s*$/i.exec(line);
+    if (interfaceMatch?.[1] !== undefined) {
+      flush();
+      current = { interfaceName: interfaceMatch[1] };
+      continue;
+    }
+    if (/^\s*(?:Total\s*:|Static\s+NAT\s+Information\s*:)/i.test(line)) {
+      flush();
+      continue;
+    }
+    if (current === null) {
+      continue;
+    }
+    const globalMatch =
+      /^\s*Global\s+(?:IP|Address)(?:\s*\/\s*Port)?\s*:\s*(\S+)/i.exec(line);
+    if (globalMatch?.[1] !== undefined) {
+      const address = globalMatch[1].split("/")[0];
+      if (address !== undefined) {
+        current.globalIp = address;
+        continue;
+      }
+    }
+    const insideMatch =
+      /^\s*Inside\s+(?:IP|Address)(?:\s*\/\s*Port)?\s*:\s*(\S+)/i.exec(line);
+    if (insideMatch?.[1] !== undefined) {
+      const address = insideMatch[1].split("/")[0];
+      if (address !== undefined) {
+        current.insideIp = address;
+        continue;
+      }
+    }
+    const netmaskMatch =
+      /^\s*(?:Netmask|Mask)\s*:\s*(\S+)\s*$/i.exec(line);
+    if (
+      netmaskMatch?.[1] !== undefined &&
+      ipv4PrefixFromMask(netmaskMatch[1]) !== null
+    ) {
+      current.netmask = netmaskMatch[1];
+    }
+  }
+  flush();
+  return entries;
+}
+
 function parseNatTable(output: string): NatTableObservation {
   const normalized = output.replace(/\r\n?/g, "\n");
   if (
@@ -4730,6 +4936,7 @@ function parseNatTable(output: string): NatTableObservation {
   }
   const outboundEntries: NatOutboundEntry[] = [];
   const serverEntries: NatServerEntry[] = parseNatServerBlockEntries(normalized);
+  const staticEntries: NatStaticEntry[] = parseNatStaticBlockEntries(normalized);
   for (const line of normalized.split("\n")) {
     const trimmed = line.trim();
     const outboundMatch = /^(\S+)\s+(\d{4})\s+(.+)$/.exec(trimmed);
@@ -4818,10 +5025,12 @@ function parseNatTable(output: string): NatTableObservation {
   return {
     outboundEntries,
     serverEntries,
+    staticEntries,
     addressGroupEntries: [],
     aclEntries: [],
     outboundCount: outboundEntries.length,
     serverCount: serverEntries.length,
+    staticCount: staticEntries.length,
     prompt: "",
     output,
   };
@@ -4830,13 +5039,16 @@ function parseNatTable(output: string): NatTableObservation {
 export function parseNatInspection(
   outboundOutput: string,
   serverOutput: string,
+  staticOutput = "",
 ): NatInspectionObservation {
   const outbound = parseNatTable(outboundOutput);
   const server = parseNatTable(serverOutput);
+  const statics = parseNatTable(staticOutput);
   return {
     kind: "nat",
     outboundEntries: [...outbound.outboundEntries],
     serverEntries: [...server.serverEntries],
+    staticEntries: [...statics.staticEntries],
     addressGroupEntries: [
       ...outbound.addressGroupEntries,
       ...server.addressGroupEntries,
@@ -4844,6 +5056,7 @@ export function parseNatInspection(
     aclEntries: [...outbound.aclEntries, ...server.aclEntries],
     outboundCount: outbound.outboundEntries.length,
     serverCount: server.serverEntries.length,
+    staticCount: statics.staticEntries.length,
     prompt: server.prompt,
     output: `${outboundOutput}\n${serverOutput}`,
   };
@@ -7530,14 +7743,47 @@ export class HuaweiConsoleClient
             },
           );
         }
+        let staticCommand = "display nat static";
+        const staticResult = await session.exchange(
+          `${staticCommand}\r\n`,
+          20_000,
+        );
+        let staticOutput = cleanCommandOutput(
+          staticResult.text,
+          staticCommand,
+        );
+        if (CLI_ERROR_PATTERN.test(staticOutput)) {
+          staticCommand = "display current-configuration";
+          const staticFallback = await session.exchange(
+            `${staticCommand}\r\n`,
+            30_000,
+          );
+          staticOutput = cleanCommandOutput(
+            staticFallback.text,
+            staticCommand,
+          );
+          if (CLI_ERROR_PATTERN.test(staticOutput)) {
+            throw new AppError(
+              "VIEW_UNSUPPORTED",
+              "The device rejected the NAT static readback commands.",
+              {
+                view: input.view,
+                port: input.port,
+                outputExcerpt: staticOutput.slice(0, 2000),
+              },
+            );
+          }
+        }
         return {
           port: input.port,
           prompt: server.prompt,
           versionText,
-          command: `${outboundCommand}; ${serverCommand}`,
+          command: `${outboundCommand}; ${serverCommand}; ${staticCommand}`,
           output: "NAT configuration contents withheld; normalized entries only.",
           durationMs: 0,
-          facts: { ...parseNatInspection(outboundOutput, serverOutput) },
+          facts: {
+            ...parseNatInspection(outboundOutput, serverOutput, staticOutput),
+          },
         };
       }
 
@@ -11785,6 +12031,74 @@ export class HuaweiConsoleClient
     });
   }
 
+  async readNatStatic(input: {
+    port: number;
+    expectedModel: string;
+    interfaceName: string;
+    globalIp: string;
+    insideIp: string;
+    netmask: string;
+  }): Promise<NatStaticObservation> {
+    return this.#withSession(input.port, input.expectedModel, async (session) => {
+      return this.#readNatStaticInSession(session, input);
+    });
+  }
+
+  async readSavedNatStatic(input: {
+    port: number;
+    expectedModel: string;
+    interfaceName: string;
+    globalIp: string;
+    insideIp: string;
+    netmask: string;
+  }): Promise<NatStaticObservation> {
+    return this.#withSession(input.port, input.expectedModel, async (session) => {
+      return this.#readSavedNatStaticInSession(session, input);
+    });
+  }
+
+  async applyNatStatic(input: {
+    port: number;
+    expectedModel: string;
+    operation: "add" | "remove";
+    interfaceName: string;
+    globalIp: string;
+    insideIp: string;
+    netmask: string;
+  }): Promise<NatStaticApplyResult> {
+    return this.#withSession(input.port, input.expectedModel, async (session) => {
+      return this.#applyNatStaticInSession(session, input);
+    });
+  }
+
+  async rollbackNatStatic(input: {
+    port: number;
+    expectedModel: string;
+    interfaceName: string;
+    globalIp: string;
+    insideIp: string;
+    netmask: string;
+    restoreExists: boolean;
+  }): Promise<NatStaticRollbackResult> {
+    return this.#withSession(input.port, input.expectedModel, async (session) => {
+      return this.#rollbackNatStaticInSession(session, input);
+    });
+  }
+
+  async persistNatStatic(input: {
+    port: number;
+    expectedModel: string;
+    expectedExists: boolean;
+    interfaceName: string;
+    globalIp: string;
+    insideIp: string;
+    netmask: string;
+  }): Promise<NatStaticPersistenceResult> {
+    return this.#withSession(input.port, input.expectedModel, async (session) => {
+      return this.#persistNatStaticInSession(session, input);
+    });
+  }
+
   async readAclRule(input: {
     port: number;
     expectedModel: string;
@@ -14677,6 +14991,235 @@ export class HuaweiConsoleClient
     }
   }
 
+  async #readNatStaticInSession(
+    session: ConsoleSession,
+    input: NatStaticRequest,
+  ): Promise<NatStaticObservation> {
+    const table = await this.#readNatConfigurationInSession(session);
+    return findNatStatic(table, input) ?? absentNatStatic(table, input);
+  }
+
+  async #readSavedNatStaticInSession(
+    session: ConsoleSession,
+    input: NatStaticRequest,
+  ): Promise<NatStaticObservation> {
+    const table = await this.#readSavedNatConfigurationInSession(session);
+    return findNatStatic(table, input) ?? absentNatStatic(table, input);
+  }
+
+  async #applyNatStaticInSession(
+    session: ConsoleSession,
+    input: NatStaticRequest & { operation: "add" | "remove" },
+  ): Promise<NatStaticApplyResult> {
+    const before = await this.#readNatStaticInSession(session, input);
+    if (input.operation === "add" && before.exists) {
+      return {
+        status: "failed",
+        mutationAttempted: false,
+        before,
+        after: before,
+        output: "",
+        error: {
+          code: "CHANGE_PRECONDITION_FAILED",
+          message: "The same static NAT mapping already exists.",
+          details: { expected: input },
+        },
+      };
+    }
+    if (input.operation === "remove" && !before.exists) {
+      return {
+        status: "failed",
+        mutationAttempted: false,
+        before,
+        after: before,
+        output: "",
+        error: {
+          code: "CHANGE_PRECONDITION_FAILED",
+          message: "The exact static NAT mapping does not exist.",
+          details: { expected: input },
+        },
+      };
+    }
+    const outputParts: string[] = [];
+    let mutationAttempted = false;
+    try {
+      outputParts.push(
+        await this.#sendChecked(session, "system-view\r\n", 10_000, /^\[[^\]]+\]$/),
+      );
+      outputParts.push(
+        await this.#sendChecked(
+          session,
+          `interface ${input.interfaceName}\r\n`,
+          10_000,
+          /^\[[^\]]+\]$/,
+        ),
+      );
+      mutationAttempted = true;
+      outputParts.push(
+        await this.#sendChecked(
+          session,
+          `${natStaticCommand(input.operation, input)}\r\n`,
+          10_000,
+          /^\[[^\]]+\]$/,
+        ),
+      );
+      outputParts.push(
+        await this.#sendChecked(session, "return\r\n", 10_000, /^<[^>]+>$/),
+      );
+      const after = await this.#readNatStaticInSession(session, input);
+      if ((input.operation === "add" ? after.exists : !after.exists) === false) {
+        return {
+          status: "verification_failed",
+          mutationAttempted,
+          before,
+          after,
+          output: outputParts.join(""),
+          error: {
+            code: "CONFIGURATION_SAVE_VERIFY_FAILED",
+            message: "The static NAT readback did not match the requested state.",
+            details: { expected: input, observed: after },
+          },
+        };
+      }
+      return {
+        status: "verified",
+        mutationAttempted,
+        before,
+        after,
+        output: outputParts.join(""),
+      };
+    } catch (error) {
+      const appError = asConsoleAppError(error, "CHANGE_PRECONDITION_FAILED");
+      return {
+        status: "failed",
+        mutationAttempted,
+        before,
+        after: null,
+        output: outputParts.join(""),
+        error: {
+          code: appError.code,
+          message: appError.message,
+          details: appError.details,
+        },
+      };
+    }
+  }
+
+  async #rollbackNatStaticInSession(
+    session: ConsoleSession,
+    input: NatStaticRequest & { restoreExists: boolean },
+  ): Promise<NatStaticRollbackResult> {
+    const before = await this.#readNatStaticInSession(session, input);
+    if (input.restoreExists ? before.exists : !before.exists) {
+      return { status: "not_needed", before, after: before, output: "" };
+    }
+    const outputParts: string[] = [];
+    try {
+      outputParts.push(
+        await this.#sendChecked(session, "system-view\r\n", 10_000, /^\[[^\]]+\]$/),
+      );
+      outputParts.push(
+        await this.#sendChecked(
+          session,
+          `interface ${input.interfaceName}\r\n`,
+          10_000,
+          /^\[[^\]]+\]$/,
+        ),
+      );
+      outputParts.push(
+        await this.#sendChecked(
+          session,
+          `${natStaticCommand(input.restoreExists ? "add" : "remove", input)}\r\n`,
+          10_000,
+          /^\[[^\]]+\]$/,
+        ),
+      );
+      outputParts.push(
+        await this.#sendChecked(session, "return\r\n", 10_000, /^<[^>]+>$/),
+      );
+      const after = await this.#readNatStaticInSession(session, input);
+      if ((input.restoreExists ? after.exists : !after.exists) === false) {
+        return {
+          status: "failed",
+          before,
+          after,
+          output: outputParts.join(""),
+          error: {
+            code: "CHANGE_ROLLBACK_FAILED",
+            message: "Static NAT rollback did not restore the original state.",
+            details: { restoreExists: input.restoreExists, observed: after },
+          },
+        };
+      }
+      return {
+        status: "verified",
+        before,
+        after,
+        output: outputParts.join(""),
+      };
+    } catch (error) {
+      const appError = asConsoleAppError(error, "CHANGE_ROLLBACK_FAILED");
+      return {
+        status: "failed",
+        before,
+        after: null,
+        output: outputParts.join(""),
+        error: {
+          code: appError.code,
+          message: appError.message,
+          details: appError.details,
+        },
+      };
+    }
+  }
+
+  async #persistNatStaticInSession(
+    session: ConsoleSession,
+    input: NatStaticRequest & { expectedExists: boolean },
+  ): Promise<NatStaticPersistenceResult> {
+    const before = await this.#readSavedNatStaticInSession(session, input);
+    const outputParts: string[] = [];
+    try {
+      outputParts.push(await this.#saveInSession(session));
+      const after = await this.#readSavedNatStaticInSession(session, input);
+      const matches = input.expectedExists
+        ? natStaticMatches(after, input)
+        : !after.exists;
+      if (!matches) {
+        return {
+          status: "verification_failed",
+          before,
+          after,
+          output: outputParts.join(""),
+          error: {
+            code: "CONFIGURATION_SAVE_VERIFY_FAILED",
+            message: "Saved static NAT configuration did not verify.",
+            details: { expected: input, observed: after },
+          },
+        };
+      }
+      return {
+        status: "verified",
+        before,
+        after,
+        output: outputParts.join(""),
+      };
+    } catch (error) {
+      const appError = asConsoleAppError(error, "CONFIGURATION_SAVE_FAILED");
+      return {
+        status: "failed",
+        before,
+        after: null,
+        output: outputParts.join(""),
+        error: {
+          code: appError.code,
+          message: appError.message,
+          details: appError.details,
+        },
+      };
+    }
+  }
+
   async #readAclRuleInSession(
     session: ConsoleSession,
     target: AclRuleTarget,
@@ -17512,6 +18055,59 @@ function natServerMatches(
     left.globalPort === right.globalPort &&
     left.insideIp === right.insideIp &&
     left.insidePort === right.insidePort
+  );
+}
+
+function findNatStatic(
+  table: NatTableObservation,
+  input: NatStaticRequest,
+): NatStaticObservation | undefined {
+  const entry = table.staticEntries.find((candidate) =>
+    natStaticMatches(candidate, input),
+  );
+  return entry
+    ? {
+        ...entry,
+        exists: true,
+        prompt: table.prompt,
+        output: table.output,
+      }
+    : undefined;
+}
+
+function absentNatStatic(
+  table: NatTableObservation,
+  input: NatStaticRequest,
+): NatStaticObservation {
+  return {
+    ...input,
+    exists: false,
+    prompt: table.prompt,
+    output: table.output,
+  };
+}
+
+function natStaticCommand(
+  operation: "add" | "remove",
+  input: NatStaticRequest,
+): string {
+  const prefix = operation === "remove" ? "undo " : "";
+  const netmask =
+    input.netmask === "255.255.255.255"
+      ? ""
+      : ` netmask ${input.netmask}`;
+  return `${prefix}nat static global ${input.globalIp} inside ${input.insideIp}${netmask}`;
+}
+
+function natStaticMatches(
+  left: NatStaticRequest,
+  right: NatStaticRequest,
+): boolean {
+  return (
+    left.interfaceName === right.interfaceName &&
+    left.globalIp === right.globalIp &&
+    left.insideIp === right.insideIp &&
+    left.netmask === right.netmask
   );
 }
 

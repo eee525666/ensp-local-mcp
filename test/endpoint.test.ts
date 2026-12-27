@@ -109,19 +109,23 @@ describe("eNSP endpoint ping parsing", () => {
     assert.match(script, /\[Console\]::InputEncoding/);
   });
 
-  test("does not pass a process-local tab rectangle pointer across processes", async () => {
+  test("selects the command tab through UIAutomation without coordinates", async () => {
     const script = await readFile(
       resolve(serviceRoot, "scripts", "endpoint-ping.ps1"),
       "utf8",
     );
 
     assert.doesNotMatch(script, /TCM_GETITEMRECT|GetTabRect|0x130A|AllocHGlobal/);
-    assert.match(script, /GetClientRect/);
-    assert.match(script, /GetTabClickPoints/);
-    assert.match(script, /AddTabClickPoint\(points, 184, 12\)/);
-    assert.match(script, /SendMessage\(tab, 0x0201/);
-    assert.match(script, /SendMessage\(tab, 0x0202/);
-    assert.match(script, /tabCount=\$tabCount; controls=/);
+    assert.doesNotMatch(
+      script,
+      /GetTabClickPoints|AddTabClickPoint|0x0201|0x0202|SetCursorPos|mouse_event|SendInput/,
+    );
+    assert.match(script, /function Select-UiaConsoleTab/);
+    assert.match(script, /AutomationElement\]::FromHandle/);
+    assert.match(script, /ControlType\]::TabItem/);
+    assert.match(script, /SelectionItemPattern/);
+    assert.match(script, /selection\.Select\(\)/);
+    assert.match(script, /\\u547d\\u4ee4\\u884c/);
   });
 
   test("finds visible RichEdit variants and safely enters the fixed command", async () => {
@@ -198,8 +202,11 @@ describe("eNSP endpoint ping parsing", () => {
       /!ids\.Contains\(owner\) \|\| !IsWindowVisible/,
     );
     assert.match(script, /FindControlById\(\$window, 1084\)/);
-    assert.match(script, /GetParent\(\$preferredControl\)/);
-    assert.match(script, /controlId = 1084/);
+    assert.match(script, /Select-UiaConsoleTab -Window \$window/);
+    assert.match(script, /FindVisibleConsoleControl/);
+    assert.match(script, /preferredVisible/);
+    assert.match(script, /GetDlgCtrlID\(\$control\) -eq 1084/);
+    assert.match(script, /GetDlgCtrlID\(\$candidate\) -eq 1084/);
   });
 
   test("resolves elevated-helper config paths independently of the caller cwd", async () => {

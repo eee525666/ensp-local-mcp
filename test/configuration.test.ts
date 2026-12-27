@@ -42,6 +42,11 @@ import type {
   NatServerPersistenceResult,
   NatServerRequest,
   NatServerRollbackResult,
+  NatStaticApplyResult,
+  NatStaticObservation,
+  NatStaticPersistenceResult,
+  NatStaticRequest,
+  NatStaticRollbackResult,
   OspfConfigurationObservation,
   OspfAreaAuthApplyResult,
   OspfAreaAuthObservation,
@@ -589,6 +594,32 @@ function natServerRequest(
   };
 }
 
+function natStaticRequest(
+  operation: "add" | "remove" = "add",
+  overrides: {
+    device?: string;
+    interfaceName?: string;
+    globalIp?: string;
+    insideIp?: string;
+    netmask?: string;
+  } = {},
+): VlanChangeRequest {
+  return {
+    labId: "campus-lifecycle-test",
+    device: overrides.device ?? "core01",
+    change: {
+      kind: "configure_nat_static",
+      operation,
+      interfaceName: overrides.interfaceName ?? "GigabitEthernet0/0/1",
+      globalIp: overrides.globalIp ?? "198.18.100.20",
+      insideIp: overrides.insideIp ?? "198.18.89.20",
+      ...(overrides.netmask === undefined
+        ? {}
+        : { netmask: overrides.netmask }),
+    },
+  };
+}
+
 function aclRuleRequest(
   operation: "add" | "remove" = "add",
   overrides: Partial<AclRuleTarget> & { device?: string } = {},
@@ -1098,6 +1129,8 @@ class FakeConfigurator implements DeviceConfigurator {
   savedNatOutbounds: NatOutboundObservation[] = [];
   natServers: NatServerObservation[] = [];
   savedNatServers: NatServerObservation[] = [];
+  natStatics: NatStaticObservation[] = [];
+  savedNatStatics: NatStaticObservation[] = [];
   natAcls: NatAclEntry[] = [];
   savedNatAcls: NatAclEntry[] = [];
   natAddressGroups: NatAddressGroupEntry[] = [];
@@ -1108,7 +1141,11 @@ class FakeConfigurator implements DeviceConfigurator {
   natServerApplyResult: "verified" | "failed" = "verified";
   natServerRollbackResult: "verified" | "failed" = "verified";
   natServerPersistFailuresRemaining = 0;
+  natStaticApplyResult: "verified" | "failed" = "verified";
+  natStaticRollbackResult: "verified" | "failed" = "verified";
+  natStaticPersistFailuresRemaining = 0;
   natCalls: string[] = [];
+  orderedCalls: string[] = [];
   aclRules: AclRuleDefinition[] = [];
   savedAclRules: AclRuleDefinition[] = [];
   aclRuleApplyResult: "verified" | "failed" = "verified";
@@ -1285,6 +1322,7 @@ class FakeConfigurator implements DeviceConfigurator {
       ...this.vlanifIpInterfaces.map((entry) => entry.interfaceName),
       ...this.natOutbounds.map((entry) => entry.interfaceName),
       ...this.natServers.map((entry) => entry.interfaceName),
+      ...this.natStatics.map((entry) => entry.interfaceName),
       ...this.trafficFilters.map((entry) => entry.interfaceName),
     ]);
     for (const interfaceName of interfaces) {
@@ -1305,6 +1343,18 @@ class FakeConfigurator implements DeviceConfigurator {
         }
         lines.push(
           ` nat server protocol ${entry.protocol} global ${entry.globalAddress} ${entry.globalPort} inside ${entry.insideIp} ${entry.insidePort}`,
+        );
+      }
+      for (const entry of this.natStatics) {
+        if (entry.interfaceName !== interfaceName) {
+          continue;
+        }
+        const netmask =
+          entry.netmask === "255.255.255.255"
+            ? ""
+            : ` netmask ${entry.netmask}`;
+        lines.push(
+          ` nat static global ${entry.globalIp} inside ${entry.insideIp}${netmask}`,
         );
       }
       for (const entry of this.trafficFilters) {
@@ -2037,6 +2087,7 @@ class FakeConfigurator implements DeviceConfigurator {
     preference: number | null;
   }): Promise<StaticRouteApplyResult> {
     this.staticRouteCalls.push("apply");
+    this.orderedCalls.push("apply:static-route");
     const before =
       findFakeStaticRoute(this.staticRoutes, input) ??
       staticRoute({
@@ -2092,6 +2143,7 @@ class FakeConfigurator implements DeviceConfigurator {
     restoreExists: boolean;
   }): Promise<StaticRouteRollbackResult> {
     this.staticRouteCalls.push("rollback");
+    this.orderedCalls.push("rollback:static-route");
     const before =
       findFakeStaticRoute(this.staticRoutes, input.route) ??
       staticRoute({ ...input.route, exists: false });
@@ -3932,6 +3984,138 @@ class FakeConfigurator implements DeviceConfigurator {
     };
   }
 
+  async readNatStatic(input: NatStaticRequest): Promise<NatStaticObservation> {
+    this.natCalls.push("read-static");
+    return fakeNatStaticObservation(this.natStatics, input);
+  }
+
+  async readSavedNatStatic(
+    input: NatStaticRequest,
+  ): Promise<NatStaticObservation> {
+    this.natCalls.push("read-saved-static");
+    return fakeNatStaticObservation(this.savedNatStatics, input);
+  }
+
+  async applyNatStatic(
+    input: NatStaticRequest & { operation: "add" | "remove" },
+  ): Promise<NatStaticApplyResult> {
+    this.natCalls.push("apply-static");
+    this.orderedCalls.push("apply:nat-static");
+    const before = fakeNatStaticObservation(this.natStatics, input);
+    if (input.operation === "add") {
+      this.natStatics = [
+        ...this.natStatics.filter(
+          (entry) => !sameFakeNatStatic(entry, input),
+        ),
+        { ...input, exists: true, prompt: "<Huawei>", output: "" },
+      ];
+    } else {
+      this.natStatics = this.natStatics.filter(
+        (entry) => !sameFakeNatStatic(entry, input),
+      );
+    }
+    const after = fakeNatStaticObservation(this.natStatics, input);
+    if (this.natStaticApplyResult === "failed") {
+      return {
+        status: "failed",
+        mutationAttempted: true,
+        before,
+        after,
+        output: "",
+        error: {
+          code: "CHANGE_PRECONDITION_FAILED",
+          message: "mock NAT static apply failure",
+          details: {},
+        },
+      };
+    }
+    return {
+      status: "verified",
+      mutationAttempted: true,
+      before,
+      after,
+      output: "",
+    };
+  }
+
+  async rollbackNatStatic(
+    input: NatStaticRequest & { restoreExists: boolean },
+  ): Promise<NatStaticRollbackResult> {
+    this.natCalls.push("rollback-static");
+    this.orderedCalls.push("rollback:nat-static");
+    const before = fakeNatStaticObservation(this.natStatics, input);
+    if (this.natStaticRollbackResult === "failed") {
+      return {
+        status: "failed",
+        before,
+        after: before,
+        output: "",
+        error: {
+          code: "CHANGE_ROLLBACK_FAILED",
+          message: "mock NAT static rollback failure",
+          details: {},
+        },
+      };
+    }
+    if (input.restoreExists) {
+      this.natStatics = [
+        ...this.natStatics.filter(
+          (entry) => !sameFakeNatStatic(entry, input),
+        ),
+        { ...input, exists: true, prompt: "<Huawei>", output: "" },
+      ];
+    } else {
+      this.natStatics = this.natStatics.filter(
+        (entry) => !sameFakeNatStatic(entry, input),
+      );
+    }
+    return {
+      status: "verified",
+      before,
+      after: fakeNatStaticObservation(this.natStatics, input),
+      output: "",
+    };
+  }
+
+  async persistNatStatic(
+    input: NatStaticRequest & { expectedExists: boolean },
+  ): Promise<NatStaticPersistenceResult> {
+    this.natCalls.push("persist-static");
+    const before = fakeNatStaticObservation(this.savedNatStatics, input);
+    if (this.natStaticPersistFailuresRemaining > 0) {
+      this.natStaticPersistFailuresRemaining -= 1;
+      return {
+        status: "failed",
+        before,
+        after: null,
+        output: "",
+        error: {
+          code: "CONFIGURATION_SAVE_FAILED",
+          message: "mock NAT static save failure",
+          details: {},
+        },
+      };
+    }
+    if (input.expectedExists) {
+      this.savedNatStatics = [
+        ...this.savedNatStatics.filter(
+          (entry) => !sameFakeNatStatic(entry, input),
+        ),
+        { ...input, exists: true, prompt: "<Huawei>", output: "" },
+      ];
+    } else {
+      this.savedNatStatics = this.savedNatStatics.filter(
+        (entry) => !sameFakeNatStatic(entry, input),
+      );
+    }
+    return {
+      status: "verified",
+      before,
+      after: fakeNatStaticObservation(this.savedNatStatics, input),
+      output: "",
+    };
+  }
+
   async readAclRule(input: {
     target: AclRuleTarget;
   }): Promise<AclRuleObservation> {
@@ -4509,6 +4693,32 @@ function sameFakeNatServer(
     left.globalPort === right.globalPort &&
     left.insideIp === right.insideIp &&
     left.insidePort === right.insidePort
+  );
+}
+
+function fakeNatStaticObservation(
+  entries: NatStaticObservation[],
+  target: NatStaticRequest,
+): NatStaticObservation {
+  return (
+    entries.find((entry) => sameFakeNatStatic(entry, target)) ?? {
+      ...target,
+      exists: false,
+      prompt: "<Huawei>",
+      output: "",
+    }
+  );
+}
+
+function sameFakeNatStatic(
+  left: NatStaticRequest,
+  right: NatStaticRequest,
+): boolean {
+  return (
+    left.interfaceName === right.interfaceName &&
+    left.globalIp === right.globalIp &&
+    left.insideIp === right.insideIp &&
+    left.netmask === right.netmask
   );
 }
 
@@ -7996,6 +8206,114 @@ describe("configuration planning and application", () => {
     assert.deepEqual(configurator.savedNatServers, []);
   });
 
+  test("commits, conflicts, and safely rolls back AR static NAT host mappings", async () => {
+    const configurator = new FakeConfigurator();
+    prepareNatBaseline(configurator);
+    const transactionJournal = new MemoryTransactionJournal();
+    const manager = createManager(configurator, { transactionJournal });
+    const plan = (await manager.planChange(natStaticRequest())) as {
+      planId: string;
+      change: {
+        kind: string;
+        netmask: string;
+        globalIp: string;
+        insideIp: string;
+      };
+      forward: { sequence: string[] };
+    };
+    assert.equal(plan.change.kind, "configure_nat_static");
+    assert.equal(plan.change.netmask, "255.255.255.255");
+    assert.equal(plan.change.globalIp, "198.18.100.20");
+    assert.equal(plan.change.insideIp, "198.18.89.20");
+    assert.ok(
+      plan.forward.sequence.includes(
+        "nat static global 198.18.100.20 inside 198.18.89.20",
+      ),
+    );
+    assert.ok(
+      plan.forward.sequence.every(
+        (command) => !command.includes("netmask 255.255.255.255"),
+      ),
+    );
+
+    const applied = (await manager.applyChange(plan.planId)) as {
+      status: string;
+      transaction: {
+        stages: Array<{ stage: string; status: string }>;
+      };
+    };
+    assert.equal(applied.status, "verified");
+    assert.deepEqual(
+      applied.transaction.stages.map(
+        (stage) => `${stage.stage}:${stage.status}`,
+      ),
+      [
+        "precheck:succeeded",
+        "snapshot:succeeded",
+        "apply:succeeded",
+        "readback:succeeded",
+        "save:succeeded",
+        "final_verify:succeeded",
+      ],
+    );
+    assert.equal(configurator.natStatics.length, 1);
+    assert.equal(configurator.savedNatStatics.length, 1);
+    assert.equal(transactionJournal.records.at(-1)?.kind, "configure_nat_static");
+
+    const conflictManager = createManager(configurator);
+    await assert.rejects(
+      conflictManager.planChange(
+        natStaticRequest("add", {
+          globalIp: "198.18.100.20",
+          insideIp: "198.18.89.21",
+        }),
+      ),
+      (error: unknown) =>
+        error instanceof AppError &&
+        error.code === "CHANGE_PRECONDITION_FAILED",
+    );
+
+    const saveFailureConfigurator = new FakeConfigurator();
+    prepareNatBaseline(saveFailureConfigurator);
+    saveFailureConfigurator.natStaticPersistFailuresRemaining = 1;
+    const saveFailureManager = createManager(saveFailureConfigurator);
+    const saveFailurePlan = await saveFailureManager.planChange(
+      natStaticRequest("add", {
+        globalIp: "198.18.100.30",
+        insideIp: "198.18.89.30",
+      }),
+    );
+    const saveFailure = (await saveFailureManager.applyChange(
+      String(saveFailurePlan.planId),
+    )) as {
+      status: string;
+      transaction: {
+        status: string;
+        persistence: { saved: boolean; inSync: boolean };
+      };
+      recovery: { rollback: { status: string } };
+    };
+    assert.equal(saveFailure.status, "rolled_back");
+    assert.equal(saveFailure.transaction.status, "rolled_back");
+    assert.equal(saveFailure.transaction.persistence.saved, false);
+    assert.equal(saveFailure.transaction.persistence.inSync, false);
+    assert.equal(saveFailure.recovery.rollback.status, "verified");
+    assert.deepEqual(saveFailureConfigurator.natStatics, []);
+
+    const removeManager = createManager(configurator);
+    const removePlan = await removeManager.planChange(natStaticRequest("remove"));
+    const removed = (await removeManager.applyChange(
+      String(removePlan.planId),
+    )) as {
+      status: string;
+      after: { exists: boolean };
+    };
+    assert.equal(removed.status, "verified");
+    assert.equal(removed.after.exists, false);
+    assert.deepEqual(configurator.natStatics, []);
+    assert.deepEqual(configurator.savedNatStatics, []);
+  });
+
   test("allows unassigned AR interfaces except for current-interface NAT server", async () => {
     const configurator = new FakeConfigurator();
     prepareNatBaseline(configurator);
@@ -8564,5 +8882,379 @@ describe("configuration planning and application", () => {
     assert.equal(trafficFailureResult.recovery.status, "rolled_back");
     assert.deepEqual(trafficFailure.trafficFilters, []);
     assert.deepEqual(trafficFailure.savedTrafficFilters, []);
+  });
+
+  test("dry-runs and then commits a batch with one final save", async () => {
+    const configurator = new FakeConfigurator();
+    prepareNatBaseline(configurator);
+    const manager = createManager(configurator);
+    const changes = [
+      staticRouteRequest("add", { device: "core01" }).change,
+      natStaticRequest("add").change,
+    ];
+
+    const dryRun = (await manager.batchPlanAndApply({
+      labId: "campus-lifecycle-test",
+      deviceId: "55555555-5555-4555-8555-555555555555",
+      changes,
+      dryRun: true,
+    })) as {
+      status: string;
+      dryRun: boolean;
+      total: number;
+      items: Array<{
+        index: number;
+        kind: string;
+        status: string;
+        planId: string;
+      }>;
+    };
+    assert.equal(dryRun.status, "planned");
+    assert.equal(dryRun.dryRun, true);
+    assert.equal(dryRun.total, 2);
+    assert.deepEqual(
+      dryRun.items.map((item) => [item.index, item.kind, item.status]),
+      [
+        [0, "configure_static_route", "planned"],
+        [1, "configure_nat_static", "planned"],
+      ],
+    );
+    assert.equal(dryRun.items.every((item) => item.planId.length > 0), true);
+    assert.deepEqual(configurator.orderedCalls, []);
+    assert.equal(configurator.staticRoutes.length, 0);
+    assert.equal(configurator.natStatics.length, 0);
+
+    const result = (await manager.batchPlanAndApply({
+      labId: "campus-lifecycle-test",
+      deviceId: "55555555-5555-4555-8555-555555555555",
+      changes,
+    })) as {
+      status: string;
+      total: number;
+      saved: boolean;
+      inSync: boolean;
+      items: Array<{
+        index: number;
+        kind: string;
+        status: string;
+        rollbackStatus: string;
+      }>;
+      finalSaveStatus: { status: string; saved: boolean; inSync: boolean };
+    };
+    assert.equal(result.status, "verified");
+    assert.equal(result.total, 2);
+    assert.equal(result.saved, true);
+    assert.equal(result.inSync, true);
+    assert.deepEqual(result.finalSaveStatus, {
+      status: "verified",
+      saved: true,
+      inSync: true,
+      attempts: 1,
+      before: {
+        kind: "save_status",
+        savedFileExists: true,
+        inSync: false,
+        currentSha256: "a".repeat(64),
+        savedSha256: "b".repeat(64),
+        currentLineCount: 1,
+        savedLineCount: 1,
+        ignoredCurrentCommentLines: 0,
+        ignoredSavedCommentLines: 0,
+      },
+      after: {
+        kind: "save_status",
+        savedFileExists: true,
+        inSync: true,
+        currentSha256: "a".repeat(64),
+        savedSha256: "a".repeat(64),
+        currentLineCount: 1,
+        savedLineCount: 1,
+        ignoredCurrentCommentLines: 0,
+        ignoredSavedCommentLines: 0,
+      },
+      error: null,
+    });
+    assert.deepEqual(
+      result.items.map((item) => [
+        item.index,
+        item.kind,
+        item.status,
+        item.rollbackStatus,
+      ]),
+      [
+        [0, "configure_static_route", "applied", "not_needed"],
+        [1, "configure_nat_static", "applied", "not_needed"],
+      ],
+    );
+    assert.deepEqual(configurator.orderedCalls, [
+      "apply:static-route",
+      "apply:nat-static",
+    ]);
+    assert.equal(configurator.saveAttempts, 1);
+    assert.equal(configurator.staticRoutes.length, 1);
+    assert.equal(configurator.natStatics.length, 1);
+  });
+
+  test("rolls back successful batch items in reverse order after a later failure", async () => {
+    const configurator = new FakeConfigurator();
+    prepareNatBaseline(configurator);
+    configurator.natStaticApplyResult = "failed";
+    const manager = createManager(configurator);
+
+    const result = (await manager.batchPlanAndApply({
+      labId: "campus-lifecycle-test",
+      deviceId: "55555555-5555-4555-8555-555555555555",
+      changes: [
+        staticRouteRequest("add", { device: "core01" }).change,
+        natStaticRequest("add").change,
+      ],
+    })) as {
+      status: string;
+      failedIndex: number;
+      items: Array<{
+        planId: string;
+        status: string;
+        rollbackStatus: string;
+      }>;
+      rollback: {
+        attempted: boolean;
+        status: string;
+        verifiedCount: number;
+        items: Array<{ index: number; status: string }>;
+      };
+    };
+
+    assert.equal(result.status, "rolled_back");
+    assert.equal(result.failedIndex, 1);
+    assert.equal(result.items[0]?.status, "applied");
+    assert.equal(result.items[0]?.rollbackStatus, "rolled_back");
+    assert.equal(result.items[1]?.status, "failed");
+    assert.equal(result.items[1]?.rollbackStatus, "rolled_back");
+    assert.deepEqual(result.rollback, {
+      requested: true,
+      attempted: true,
+      status: "rolled_back",
+      attemptedCount: 1,
+      verifiedCount: 1,
+      failedCount: 0,
+      items: [
+        {
+          index: 0,
+          kind: "configure_static_route",
+          planId: result.items[0]?.planId,
+          status: "rolled_back",
+        },
+      ],
+    });
+    assert.deepEqual(configurator.orderedCalls, [
+      "apply:static-route",
+      "apply:nat-static",
+      "rollback:nat-static",
+      "rollback:static-route",
+    ]);
+    assert.equal(configurator.staticRoutes.length, 0);
+    assert.equal(configurator.natStatics.length, 0);
+  });
+
+  test("leaves earlier batch items applied when rollbackOnFailure is false", async () => {
+    const configurator = new FakeConfigurator();
+    prepareNatBaseline(configurator);
+    configurator.natStaticApplyResult = "failed";
+    const manager = createManager(configurator);
+
+    const result = (await manager.batchPlanAndApply({
+      labId: "campus-lifecycle-test",
+      deviceId: "55555555-5555-4555-8555-555555555555",
+      changes: [
+        staticRouteRequest("add", { device: "core01" }).change,
+        natStaticRequest("add").change,
+      ],
+      rollbackOnFailure: false,
+    })) as {
+      status: string;
+      items: Array<{ rollbackStatus: string }>;
+      rollback: { requested: boolean; attempted: boolean; status: string };
+    };
+    assert.equal(result.status, "failed_partial");
+    assert.equal(result.items[0]?.rollbackStatus, "skipped");
+    assert.equal(result.items[1]?.rollbackStatus, "rolled_back");
+    assert.deepEqual(result.rollback, {
+      requested: false,
+      attempted: false,
+      status: "skipped",
+      items: [],
+    });
+    assert.equal(configurator.staticRoutes.length, 1);
+    assert.equal(configurator.natStatics.length, 0);
+  });
+
+  test("rolls back the batch and restores startup state when the final save fails", async () => {
+    const configurator = new FakeConfigurator();
+    prepareNatBaseline(configurator);
+    configurator.saveFailuresRemaining = 1;
+    const manager = createManager(configurator);
+
+    const result = (await manager.batchPlanAndApply({
+      labId: "campus-lifecycle-test",
+      deviceId: "55555555-5555-4555-8555-555555555555",
+      changes: [
+        staticRouteRequest("add", { device: "core01" }).change,
+        natStaticRequest("add").change,
+      ],
+    })) as {
+      status: string;
+      failedIndex: string;
+      finalSaveStatus: { status: string; saved: boolean; inSync: boolean };
+      rollback: {
+        status: string;
+        items: Array<{ index: number; kind: string; status: string }>;
+        startupRestore: { status: string; saved: boolean; inSync: boolean };
+      };
+    };
+
+    assert.equal(result.status, "rolled_back");
+    assert.equal(result.failedIndex, "final_save");
+    assert.equal(result.finalSaveStatus.status, "failed");
+    assert.equal(result.finalSaveStatus.saved, false);
+    assert.equal(result.finalSaveStatus.inSync, false);
+    assert.equal(result.rollback.status, "rolled_back");
+    assert.deepEqual(
+      result.rollback.items.map((item) => [
+        item.index,
+        item.kind,
+        item.status,
+      ]),
+      [
+        [1, "configure_nat_static", "rolled_back"],
+        [0, "configure_static_route", "rolled_back"],
+      ],
+    );
+    assert.deepEqual(result.rollback.startupRestore, {
+      status: "verified",
+      saved: true,
+      inSync: true,
+      attempts: 2,
+      before: {
+        kind: "save_status",
+        savedFileExists: true,
+        inSync: false,
+        currentSha256: "a".repeat(64),
+        savedSha256: "b".repeat(64),
+        currentLineCount: 1,
+        savedLineCount: 1,
+        ignoredCurrentCommentLines: 0,
+        ignoredSavedCommentLines: 0,
+      },
+      after: {
+        kind: "save_status",
+        savedFileExists: true,
+        inSync: true,
+        currentSha256: "a".repeat(64),
+        savedSha256: "a".repeat(64),
+        currentLineCount: 1,
+        savedLineCount: 1,
+        ignoredCurrentCommentLines: 0,
+        ignoredSavedCommentLines: 0,
+      },
+      error: null,
+    });
+    assert.deepEqual(configurator.orderedCalls, [
+      "apply:static-route",
+      "apply:nat-static",
+      "rollback:nat-static",
+      "rollback:static-route",
+    ]);
+    assert.equal(configurator.saveAttempts, 2);
+    assert.equal(configurator.staticRoutes.length, 0);
+    assert.equal(configurator.natStatics.length, 0);
+  });
+
+  test("does not persist a partially rolled-back batch after final save failure", async () => {
+    const configurator = new FakeConfigurator();
+    prepareNatBaseline(configurator);
+    configurator.saveFailuresRemaining = 1;
+    configurator.natStaticRollbackResult = "failed";
+    const manager = createManager(configurator);
+
+    const result = (await manager.batchPlanAndApply({
+      labId: "campus-lifecycle-test",
+      deviceId: "55555555-5555-4555-8555-555555555555",
+      changes: [
+        staticRouteRequest("add", { device: "core01" }).change,
+        natStaticRequest("add").change,
+      ],
+    })) as {
+      status: string;
+      rollback: {
+        status: string;
+        items: Array<{ index: number; status: string }>;
+        startupRestore: {
+          status: string;
+          reason: string;
+          saved: boolean;
+          inSync: boolean;
+        };
+      };
+    };
+
+    assert.equal(result.status, "rollback_failed");
+    assert.equal(result.rollback.status, "rollback_failed");
+    assert.deepEqual(
+      result.rollback.items.map((item) => [item.index, item.status]),
+      [
+        [1, "failed"],
+        [0, "rolled_back"],
+      ],
+    );
+    assert.deepEqual(result.rollback.startupRestore, {
+      status: "skipped",
+      reason: "rollback_incomplete",
+      saved: false,
+      inSync: false,
+    });
+    assert.equal(configurator.saveAttempts, 1);
+    assert.equal(configurator.staticRoutes.length, 0);
+    assert.equal(configurator.natStatics.length, 1);
+  });
+
+  test("redacts batch secrets and can defer persistence", async () => {
+    const configurator = new FakeConfigurator();
+    prepareOspfAuthBaseline(configurator);
+    const password = "Stage29-Batch-Secret!";
+    const manager = createManager(configurator);
+
+    const result = (await manager.batchPlanAndApply({
+      labId: "campus-lifecycle-test",
+      deviceId: "11111111-1111-4111-8111-111111111111",
+      changes: [
+        staticRouteRequest().change,
+        ospfAuthRequest("set", { password }).change,
+      ],
+      saveAtEnd: false,
+    })) as {
+      status: string;
+      saved: boolean;
+      inSync: boolean;
+      finalSaveStatus: { status: string; reason: string };
+      items: Array<{ summary: { change: { password?: string } } }>;
+    };
+
+    assert.equal(result.status, "verified_unsaved");
+    assert.equal(result.saved, false);
+    assert.equal(result.inSync, false);
+    assert.deepEqual(result.finalSaveStatus, {
+      status: "skipped",
+      reason: "saveAtEnd=false",
+      saved: false,
+      inSync: false,
+    });
+    assert.equal(
+      result.items[1]?.summary.change.password,
+      "[REDACTED]",
+    );
+    assert.doesNotMatch(JSON.stringify(result), new RegExp(password));
+    assert.equal(configurator.saveAttempts, 0);
+    assert.equal(configurator.staticRoutes.length, 1);
+    assert.equal(configurator.ospfAreas.length, 1);
   });
 });

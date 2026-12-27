@@ -81,6 +81,7 @@ const supportedChangeKinds = [
   "configure_vrrp_group",
   "configure_nat_outbound",
   "configure_nat_server",
+  "configure_nat_static",
   "configure_acl_rule",
   "configure_interface_traffic_filter",
 ] as const;
@@ -1370,6 +1371,63 @@ const planChangeInput = z
         }),
       z
         .object({
+          kind: z.literal("configure_nat_static"),
+          operation: z.enum(["add", "remove"]),
+          interfaceName: z
+            .string()
+            .regex(
+              /^(?:GigabitEthernet|XGigabitEthernet|Ethernet)\d+(?:\/\d+){1,3}(?:\.\d+)?$/i,
+              "Use a full Huawei AR physical or subinterface name.",
+            ),
+          globalIp: z
+            .string()
+            .regex(
+              /^(?:0|[1-9]\d{0,2})(?:\.(?:0|[1-9]\d{0,2})){3}$/,
+            ),
+          insideIp: z
+            .string()
+            .regex(
+              /^(?:0|[1-9]\d{0,2})(?:\.(?:0|[1-9]\d{0,2})){3}$/,
+            ),
+          netmask: z
+            .string()
+            .regex(
+              /^(?:0|[1-9]\d{0,2})(?:\.(?:0|[1-9]\d{0,2})){3}$/,
+            )
+            .optional(),
+        })
+        .strict()
+        .superRefine((value, context) => {
+          const globalError = validateUnicastIpv4Address(value.globalIp);
+          if (globalError) {
+            context.addIssue({
+              code: "custom",
+              path: ["globalIp"],
+              message: globalError,
+            });
+          }
+          const insideError = validateUnicastIpv4Address(value.insideIp);
+          if (insideError) {
+            context.addIssue({
+              code: "custom",
+              path: ["insideIp"],
+              message: insideError,
+            });
+          }
+          if (
+            value.netmask !== undefined &&
+            ipv4PrefixFromMask(value.netmask) === null
+          ) {
+            context.addIssue({
+              code: "custom",
+              path: ["netmask"],
+              message:
+                "netmask must be a contiguous IPv4 subnet mask from /1 through /32",
+            });
+          }
+        }),
+      z
+        .object({
           kind: z.literal("configure_acl_rule"),
           operation: z.enum(["add", "remove"]),
           target: z
@@ -1472,6 +1530,20 @@ const applyChangeInput = z
   })
   .strict();
 
+const batchPlanAndApplyInput = z
+  .object({
+    labId: z.string().min(1),
+    deviceId: z.string().min(1),
+    changes: z
+      .array(planChangeInput.shape.change)
+      .min(1)
+      .max(25),
+    dryRun: z.boolean().default(false),
+    saveAtEnd: z.boolean().default(true),
+    rollbackOnFailure: z.boolean().default(true),
+  })
+  .strict();
+
 type ToolName =
   | "get_server_info"
   | "list_labs"
@@ -1492,6 +1564,7 @@ type ToolName =
   | "open_lab"
   | "start_lab"
   | "get_operation"
+  | "batch_plan_and_apply"
   | "plan_change"
   | "apply_change";
 
@@ -1697,6 +1770,17 @@ export const toolDefinitions: ToolDefinition[] = [
     inputSchema: getOperationInput,
   },
   {
+    name: "batch_plan_and_apply",
+    description:
+      "Plan and apply 1..25 fixed-Schema configuration changes sequentially on one " +
+      "exact topology deviceId. Intermediate changes use apply_without_save and the " +
+      "whole batch is saved at most once when saveAtEnd is true. dryRun plans against " +
+      "current state without writes. On item or final-save failure, successful items " +
+      "are compensated in reverse order by their captured rollback contexts when " +
+      "rollbackOnFailure is true. No arbitrary CLI or cross-device batch is accepted.",
+    inputSchema: batchPlanAndApplyInput,
+  },
+  {
     name: "plan_change",
     description:
       "Plan one fixed, structured configuration change against a running, configuration-enabled " +
@@ -1704,12 +1788,12 @@ export const toolDefinitions: ToolDefinition[] = [
       "allow_trunk_vlans, configure_port_isolation, configure_vlanif_ip, configure_interface_ip, " +
       "configure_static_route, " +
       "configure_ospf_network, configure_ospf_area_auth, configure_stp_priority, " +
-      "configure_nat_outbound, configure_nat_server, configure_dhcp_pool, " +
+      "configure_nat_outbound, configure_nat_server, configure_nat_static, configure_dhcp_pool, " +
       "configure_acl_rule, configure_interface_traffic_filter, " +
       "configure_capwap_source, configure_wlan_service, configure_wlan_ap, and " +
       "configure_vrrp_group. The fixed handlers cover VLAN lifecycle, " +
       "existing Access/Trunk interface changes, Vlanif IPv4, exact static routes, OSPF networks " +
-      "and area authentication, STP priority, AR-router NAT outbound and NAT server rules, " +
+      "and area authentication, STP priority, AR-router NAT outbound, NAT server, and static NAT rules, " +
       "global DHCP pools, AC CAPWAP source and WLAN templates/AP registration, and S-series " +
       "VRRP groups, advanced/basic ACL rules with optional TCP/UDP destinationPort, and AR2220 " +
       "interface traffic-filter bindings. " +
@@ -2805,6 +2889,10 @@ export function createApp(
         case "get_operation": {
           const args = getOperationInput.parse(input);
           return helperClient.call("get_operation", args);
+        }
+        case "batch_plan_and_apply": {
+          const args = batchPlanAndApplyInput.parse(input);
+          return configurationManager.batchPlanAndApply(args);
         }
         case "plan_change": {
           const args = planChangeInput.parse(input);

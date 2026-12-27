@@ -210,6 +210,7 @@ describe("MCP application interface", () => {
       "open_lab",
       "start_lab",
       "get_operation",
+      "batch_plan_and_apply",
       "plan_change",
       "apply_change",
     ]);
@@ -250,6 +251,7 @@ describe("MCP application interface", () => {
       "configure_vrrp_group",
       "configure_nat_outbound",
       "configure_nat_server",
+      "configure_nat_static",
       "configure_acl_rule",
       "configure_interface_traffic_filter",
     ]);
@@ -916,7 +918,7 @@ describe("MCP application interface", () => {
     }
   });
 
-  test("validates AR NAT outbound and NAT server schemas", async () => {
+  test("validates AR NAT outbound, server, and static schemas", async () => {
     const app = createApp({ config: config() });
     for (const change of [
       {
@@ -947,6 +949,21 @@ describe("MCP application interface", () => {
         globalPort: 8080,
         insideIp: "198.18.89.10",
         insidePort: 80,
+      },
+      {
+        kind: "configure_nat_static",
+        operation: "add",
+        interfaceName: "GigabitEthernet0/0/1",
+        globalIp: "198.18.100.20",
+        insideIp: "198.18.89.20",
+      },
+      {
+        kind: "configure_nat_static",
+        operation: "remove",
+        interfaceName: "GigabitEthernet0/0/1.10",
+        globalIp: "198.18.100.16",
+        insideIp: "198.18.89.16",
+        netmask: "255.255.255.240",
       },
     ]) {
       await assert.rejects(
@@ -1012,6 +1029,28 @@ describe("MCP application interface", () => {
         insidePort: 80,
       },
       {
+        kind: "configure_nat_static",
+        operation: "add",
+        interfaceName: "GE0/0/1",
+        globalIp: "198.18.100.20",
+        insideIp: "198.18.89.20",
+      },
+      {
+        kind: "configure_nat_static",
+        operation: "add",
+        interfaceName: "GigabitEthernet0/0/1",
+        globalIp: "224.0.0.1",
+        insideIp: "198.18.89.20",
+      },
+      {
+        kind: "configure_nat_static",
+        operation: "add",
+        interfaceName: "GigabitEthernet0/0/1",
+        globalIp: "198.18.100.20",
+        insideIp: "198.18.89.20",
+        netmask: "255.0.255.0",
+      },
+      {
         kind: "configure_nat_server",
         operation: "add",
         interfaceName: "GigabitEthernet0/0/1",
@@ -1029,6 +1068,62 @@ describe("MCP application interface", () => {
             device: "core01",
             change,
           }),
+        (error: unknown) =>
+          error instanceof AppError && error.code === "INVALID_ARGUMENT",
+      );
+    }
+  });
+
+  test("validates bounded batch plan schemas and fixed change items", async () => {
+    const app = createApp({ config: config() });
+    const aclChange = {
+      kind: "configure_acl_rule",
+      operation: "add",
+      target: {
+        aclNumber: 3000,
+        ruleId: 5,
+        action: "permit",
+        protocol: "ip",
+        source: { type: "any" },
+      },
+    };
+
+    await assert.rejects(
+      () =>
+        app.callTool("batch_plan_and_apply", {
+          labId: "campus",
+          deviceId: "core01",
+          changes: [aclChange],
+        }),
+      (error: unknown) =>
+        error instanceof AppError && error.code === "CONFIGURATION_NOT_SAFE",
+    );
+
+    for (const input of [
+      {
+        labId: "campus",
+        deviceId: "core01",
+        changes: [],
+      },
+      {
+        labId: "campus",
+        deviceId: "core01",
+        changes: Array.from({ length: 26 }, () => aclChange),
+      },
+      {
+        labId: "campus",
+        deviceId: "core01",
+        changes: [aclChange],
+        command: "display current-configuration",
+      },
+      {
+        labId: "campus",
+        deviceId: "core01",
+        changes: [{ ...aclChange, command: "display current-configuration" }],
+      },
+    ]) {
+      await assert.rejects(
+        () => app.callTool("batch_plan_and_apply", input),
         (error: unknown) =>
           error instanceof AppError && error.code === "INVALID_ARGUMENT",
       );
@@ -3992,6 +4087,21 @@ describe("MCP application interface", () => {
         throw new Error("not used");
       },
       async persistNatServer() {
+        throw new Error("not used");
+      },
+      async readNatStatic() {
+        throw new Error("not used");
+      },
+      async readSavedNatStatic() {
+        throw new Error("not used");
+      },
+      async applyNatStatic() {
+        throw new Error("not used");
+      },
+      async rollbackNatStatic() {
+        throw new Error("not used");
+      },
+      async persistNatStatic() {
         throw new Error("not used");
       },
       async readInterfaceIp() {

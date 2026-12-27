@@ -98,6 +98,11 @@ export interface ConfigurationTransactionRunnerOptions {
   persistPolicy?: PersistPolicy;
 }
 
+export interface CapturedRollbackResult {
+  result: unknown;
+  verified: boolean;
+}
+
 export class ConfigurationTransactionRunner {
   readonly #now: () => Date;
   readonly #snapshotWriter: ConfigurationSnapshotWriter | undefined;
@@ -776,5 +781,87 @@ export class ConfigurationTransactionRunner {
         },
       ]),
     );
+  }
+}
+
+export class CapturingConfigurationTransactionRunner extends ConfigurationTransactionRunner {
+  #captured:
+    | {
+        adapter: TransactionChangeAdapter<
+          unknown,
+          unknown,
+          unknown,
+          unknown,
+          unknown
+        >;
+        context: unknown;
+      }
+    | null = null;
+
+  override async run<
+    TContext,
+    TApplied,
+    TSaved,
+    TRollback,
+    TRecovery,
+  >(
+    adapter: TransactionChangeAdapter<
+      TContext,
+      TApplied,
+      TSaved,
+      TRollback,
+      TRecovery
+    >,
+  ): Promise<TransactionRunResult<TApplied, TSaved, TRollback, TRecovery>> {
+    this.#captured = null;
+    let context: TContext | null = null;
+    const capturingAdapter: TransactionChangeAdapter<
+      TContext,
+      TApplied,
+      TSaved,
+      TRollback,
+      TRecovery
+    > = {
+      ...adapter,
+      async precheck() {
+        const checked = await adapter.precheck();
+        context = checked.context;
+        return checked;
+      },
+    };
+    const result = await super.run(capturingAdapter);
+    if (result.phase === "committed" && context !== null) {
+      this.#captured = {
+        adapter: adapter as TransactionChangeAdapter<
+          unknown,
+          unknown,
+          unknown,
+          unknown,
+          unknown
+        >,
+        context,
+      };
+    }
+    return result;
+  }
+
+  hasCapturedRollback(): boolean {
+    return this.#captured !== null;
+  }
+
+  async rollbackCaptured(): Promise<CapturedRollbackResult> {
+    const captured = this.#captured;
+    if (captured === null) {
+      throw new AppError(
+        "CHANGE_ROLLBACK_FAILED",
+        "The batch transaction has no captured rollback context.",
+      );
+    }
+    this.#captured = null;
+    const result = await captured.adapter.rollback(captured.context);
+    return {
+      result,
+      verified: captured.adapter.rollbackSucceeded(result),
+    };
   }
 }

@@ -532,3 +532,13 @@
     - `Server1` `control_server_service`：HTTP 幂等 `stop` 返回 `status: "ok"`、`beforeState: "stopped"`、`afterState: "stopped"`、`changed: false`、`invoked: false`、`tabSelected: true`，五项 `controls`（`httpTab/ftpTab/startButton/stopButton/statusRegion`）均为 `true`；FTP `stop -> start -> stop` 返回 `stopped -> stopped`、`stopped -> running`（`changed: true, invoked: true`）、`running -> stopped`（`changed: true, invoked: true`），三阶段均 `status: "ok"` 并恢复 `stopped`。
     - `Server1` `read_endpoint_logs`：返回 `status: "ok"`、`lineCount: 4`，含 `HttpServer:Please select a file directory as HTTP server root`（HTTP 正向 `start` 进入 `running` 需先在 `Server1` 界面人工设置有效 HTTP 根目录，无根目录时不伪报 `running`）。
     - `Client1` `run_client_request`：HTTP 返回 `status: "ok"`、`protocol: "http"`、`requestAction: "request"`、`actionInvoked: true`、`output: "Please wait..."`；FTP `login` / `list` / `get` 失败路径严格保留 `protocol: "ftp"`、对应 `requestAction` 及 `credentials.password: "[REDACTED]"`，零明文口令泄露。`campus` 全程保持只读未触碰。
+
+阶段 29 当前结果（已验收本地封版）：
+
+- `configure_nat_static`：新增第 20 类受控写入，支持 AR 系列接口静态一对一 NAT（固定 `nat static global/inside` 模板，默认 `/32` 或显式连续子网掩码，预检接口存在与地址冲突，支持 running/startup 双态解析与精确 undo 回滚，并接入只读 `nat` 视图）。
+- `batch_plan_and_apply`：新增第 22 个 MCP 工具，限定同一 `labId` 与精确 `deviceId` 顺序规划并应用 1..25 条固定 Schema 变更（拒绝任意 CLI 与跨设备批处理）；支持 `dryRun`（默认 `false`）、`saveAtEnd`（默认 `true`）、`rollbackOnFailure`（默认 `true`），中间项使用 `apply_without_save` 整批最多保存一次，失败时通过 `CapturingConfigurationTransactionRunner` 逆序补偿并脱敏返回。
+- `endpoint-ping.ps1` UIA 切页：移除基于坐标的 `GetTabClickPoints` / `WM_LBUTTONDOWN`/`UP` 点击与强制 `ShowWindow` 回退，改用 UIAutomation `ControlType::TabItem` + `SelectionItemPattern` 选择中英文命令行页签；保持 100% ASCII、UTF-8 无 BOM CRLF 与 PS 5.1 兼容。
+- 阶段 29 独立验收结论：
+  - 本地 `npm test` 与隔离副本（`npm ci && npm run build && npm test`）均 **365/365** 全绿（12 suites，0 失败、0 跳过）。
+  - stdio `get_server_info` 实调确认 **22 tools / 17 inspectViews / 20 supportedChangeKinds**（包含 `batch_plan_and_apply` 与 `configure_nat_static`）；`README.md` 徽章同步为 `365 passing`。
+  - 全部 15 个拟提交文件全 UTF-8 无 BOM CRLF、`git diff --check` 通过、`scripts/endpoint-ping.ps1` 100% 纯 ASCII 且通过 PS 5.1 AST 检查，106 个受控文件敏感信息扫描 0 命中；本地 `config/labs.json`、备份与未跟踪临时脚本完好未暂存。`campus` 全程保持只读未触碰。

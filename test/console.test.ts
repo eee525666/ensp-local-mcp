@@ -124,7 +124,11 @@ interface ScriptedConsoleResponses {
   dhcpUndoConfirmationStyle?: "s5700" | "ar2220";
   vrrpBrief?: string;
   natServerCommands?: boolean;
+  natStaticCommands?: boolean;
   natAddressGroupCommands?: boolean;
+  natOutboundOutput?: string;
+  natServerOutput?: string;
+  natStaticOutput?: string;
   aclCommands?: boolean;
   trafficFilterCommands?: boolean;
   physicalInterfaceCommands?: boolean;
@@ -273,6 +277,18 @@ async function withScriptedConsole(
             ] ?? "";
           runningConfigurationIndex += 1;
           socket.write(`${runningConfiguration}\r\n<Huawei>`);
+        } else if (line === "display nat outbound") {
+          socket.write(
+            `${responses.natOutboundOutput ?? "Info: No outbound NAT is configured."}\r\n<Huawei>`,
+          );
+        } else if (line === "display nat server") {
+          socket.write(
+            `${responses.natServerOutput ?? "Info: No NAT server is configured."}\r\n<Huawei>`,
+          );
+        } else if (line === "display nat static") {
+          socket.write(
+            `${responses.natStaticOutput ?? "Info: No static NAT is configured."}\r\n<Huawei>`,
+          );
         } else if (line === "display saved-configuration") {
           const savedConfigurations = responses.savedConfigurations ?? [
             "Error: The saved-configuration file does not exist.",
@@ -338,6 +354,14 @@ async function withScriptedConsole(
           responses.natServerCommands === true &&
           (/^interface \S+$/.test(line) ||
             /^(?:undo )?nat server protocol (?:tcp|udp) .+$/.test(line))
+        ) {
+          socket.write("[Huawei]");
+        } else if (
+          responses.natStaticCommands === true &&
+          (/^interface \S+$/.test(line) ||
+            /^(?:undo )?nat static global \S+ inside \S+(?: netmask \S+)?$/.test(
+              line,
+            ))
         ) {
           socket.write("[Huawei]");
         } else if (
@@ -4672,6 +4696,200 @@ describe("Huawei console parsing", () => {
         assert.equal(saved.exists, true);
         assert.equal(running.insidePort, 80);
         assert.equal(saved.insidePort, 80);
+      },
+    );
+  });
+
+  test("parses AR static NAT configuration and display blocks without changing existing NAT counts", () => {
+    const configuration = [
+      "#",
+      "interface GigabitEthernet0/0/0",
+      " nat static global 198.18.100.20 inside 198.18.89.20",
+      " nat static global 198.18.100.21 inside 198.18.89.21 netmask 255.255.255.255",
+      " nat static global 198.18.100.32 inside 198.18.89.32 netmask 255.255.255.240",
+      "#",
+      "return",
+    ].join("\r\n");
+    const configured = parseNatConfiguration(configuration, "<Huawei>");
+    assert.equal(configured.staticCount, 3);
+    assert.equal(configured.outboundCount, 0);
+    assert.equal(configured.serverCount, 0);
+    assert.deepEqual(configured.staticEntries[0], {
+      interfaceName: "GigabitEthernet0/0/0",
+      globalIp: "198.18.100.20",
+      insideIp: "198.18.89.20",
+      netmask: "255.255.255.255",
+    });
+    assert.deepEqual(configured.staticEntries[1], {
+      interfaceName: "GigabitEthernet0/0/0",
+      globalIp: "198.18.100.21",
+      insideIp: "198.18.89.21",
+      netmask: "255.255.255.255",
+    });
+    assert.equal(configured.staticEntries[2]?.netmask, "255.255.255.240");
+
+    const inspected = parseNatInspection(
+      "Info: No outbound NAT is configured.",
+      "Info: No NAT server is configured.",
+      [
+        "Static NAT Information:",
+        "  Interface  : GigabitEthernet0/0/0",
+        "    Global IP  : 198.18.100.30/----",
+        "    Inside IP  : 198.18.89.30/----",
+        "    Netmask    : 255.255.255.255",
+        "  Total : 1",
+      ].join("\r\n"),
+    );
+    assert.equal(inspected.staticCount, 1);
+    assert.deepEqual(inspected.staticEntries[0], {
+      interfaceName: "GigabitEthernet0/0/0",
+      globalIp: "198.18.100.30",
+      insideIp: "198.18.89.30",
+      netmask: "255.255.255.255",
+    });
+  });
+
+  test("reads, applies, rolls back, and persists an AR static NAT host mapping", async () => {
+    const absent = [
+      "#",
+      "interface GigabitEthernet0/0/0",
+      "#",
+      "return",
+    ].join("\r\n");
+    const present = [
+      "#",
+      "interface GigabitEthernet0/0/0",
+      " nat static global 198.18.100.20 inside 198.18.89.20",
+      "#",
+      "return",
+    ].join("\r\n");
+    const client = new HuaweiConsoleClient();
+
+    await withScriptedConsole(
+      {
+        versionText:
+          "Huawei Versatile Routing Platform Software\r\nQuidway AR2220",
+        runningConfigurations: [present],
+      },
+      async ({ port }) => {
+        const observed = await client.readNatStatic({
+          port,
+          expectedModel: "AR2220",
+          interfaceName: "GigabitEthernet0/0/0",
+          globalIp: "198.18.100.20",
+          insideIp: "198.18.89.20",
+          netmask: "255.255.255.255",
+        });
+        assert.equal(observed.exists, true);
+      },
+    );
+
+    await withScriptedConsole(
+      {
+        versionText:
+          "Huawei Versatile Routing Platform Software\r\nQuidway AR2220",
+        runningConfigurations: [absent, present],
+        natStaticCommands: true,
+      },
+      async ({ port, commands }) => {
+        const applied = await client.applyNatStatic({
+          port,
+          expectedModel: "AR2220",
+          interfaceName: "GigabitEthernet0/0/0",
+          globalIp: "198.18.100.20",
+          insideIp: "198.18.89.20",
+          netmask: "255.255.255.255",
+          operation: "add",
+        });
+        assert.equal(applied.status, "verified");
+        assert.equal(applied.after?.exists, true);
+        assert.ok(
+          commands.includes(
+            "nat static global 198.18.100.20 inside 198.18.89.20",
+          ),
+        );
+      },
+    );
+
+    await withScriptedConsole(
+      {
+        versionText:
+          "Huawei Versatile Routing Platform Software\r\nQuidway AR2220",
+        runningConfigurations: [present, absent],
+        natStaticCommands: true,
+      },
+      async ({ port, commands }) => {
+        const rolledBack = await client.rollbackNatStatic({
+          port,
+          expectedModel: "AR2220",
+          interfaceName: "GigabitEthernet0/0/0",
+          globalIp: "198.18.100.20",
+          insideIp: "198.18.89.20",
+          netmask: "255.255.255.255",
+          restoreExists: false,
+        });
+        assert.equal(rolledBack.status, "verified");
+        assert.equal(rolledBack.after?.exists, false);
+        assert.ok(
+          commands.includes(
+            "undo nat static global 198.18.100.20 inside 198.18.89.20",
+          ),
+        );
+      },
+    );
+
+    await withScriptedConsole(
+      {
+        versionText:
+          "Huawei Versatile Routing Platform Software\r\nQuidway AR2220",
+        savedConfigurations: [absent, present],
+      },
+      async ({ port, commands }) => {
+        const persisted = await client.persistNatStatic({
+          port,
+          expectedModel: "AR2220",
+          interfaceName: "GigabitEthernet0/0/0",
+          globalIp: "198.18.100.20",
+          insideIp: "198.18.89.20",
+          netmask: "255.255.255.255",
+          expectedExists: true,
+        });
+        assert.equal(persisted.status, "verified");
+        assert.equal(persisted.after?.netmask, "255.255.255.255");
+        assert.ok(commands.includes("save"));
+      },
+    );
+  });
+
+  test("exposes static NAT summaries through the read-only nat inspection view", async () => {
+    const client = new HuaweiConsoleClient();
+    await withScriptedConsole(
+      {
+        versionText:
+          "Huawei Versatile Routing Platform Software\r\nQuidway AR2220",
+        natOutboundOutput: "Info: No outbound NAT is configured.",
+        natServerOutput: "Info: No NAT server is configured.",
+        natStaticOutput: [
+          "Static NAT Information:",
+          "  Interface  : GigabitEthernet0/0/0",
+          "    Global IP  : 198.18.100.30/----",
+          "    Inside IP  : 198.18.89.30/----",
+          "    Netmask    : 255.255.255.255",
+          "  Total : 1",
+        ].join("\r\n"),
+      },
+      async ({ port }) => {
+        const result = await client.inspect({
+          port,
+          expectedModel: "AR2220",
+          view: "nat",
+        });
+        const facts = result.facts as {
+          staticCount?: number;
+          staticEntries?: Array<{ insideIp?: string }>;
+        };
+        assert.equal(facts.staticCount, 1);
+        assert.equal(facts.staticEntries?.[0]?.insideIp, "198.18.89.30");
       },
     );
   });

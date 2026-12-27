@@ -13,6 +13,7 @@ import type {
   NatAddressGroupEntry,
   NatOutboundObservation,
   NatServerObservation,
+  NatStaticObservation,
   OspfAreaAuthObservation,
   OspfNetworkObservation,
   OspfNetworkTarget,
@@ -202,6 +203,19 @@ export interface ConfigureNatServerChangeRequest {
   };
 }
 
+export interface ConfigureNatStaticChangeRequest {
+  labId: string;
+  device: string;
+  change: {
+    kind: "configure_nat_static";
+    operation: "add" | "remove";
+    interfaceName: string;
+    globalIp: string;
+    insideIp: string;
+    netmask?: string | undefined;
+  };
+}
+
 export interface ConfigureAclRuleChangeRequest {
   labId: string;
   device: string;
@@ -343,6 +357,7 @@ export interface VlanChangeRequest {
     | ConfigureStpPriorityChangeRequest["change"]
     | ConfigureNatOutboundChangeRequest["change"]
     | ConfigureNatServerChangeRequest["change"]
+    | ConfigureNatStaticChangeRequest["change"]
     | ConfigureAclRuleChangeRequest["change"]
     | ConfigureInterfaceTrafficFilterChangeRequest["change"]
     | ConfigureDhcpPoolChangeRequest["change"]
@@ -350,6 +365,15 @@ export interface VlanChangeRequest {
     | ConfigureCapwapSourceChangeRequest["change"]
     | ConfigureWlanServiceChangeRequest["change"]
     | ConfigureWlanApChangeRequest["change"];
+}
+
+export interface BatchPlanAndApplyRequest {
+  labId: string;
+  deviceId: string;
+  changes: VlanChangeRequest["change"][];
+  dryRun?: boolean | undefined;
+  saveAtEnd?: boolean | undefined;
+  rollbackOnFailure?: boolean | undefined;
 }
 
 export interface BaseStoredConfigurationPlan {
@@ -492,6 +516,17 @@ export interface StoredNatServerPlan extends BaseStoredConfigurationPlan {
   beforeSaved: NatServerObservation;
 }
 
+export interface StoredNatStaticPlan extends BaseStoredConfigurationPlan {
+  kind: "configure_nat_static";
+  operation: "add" | "remove";
+  interfaceName: string;
+  globalIp: string;
+  insideIp: string;
+  netmask: string;
+  before: NatStaticObservation;
+  beforeSaved: NatStaticObservation;
+}
+
 export interface StoredAclRulePlan extends BaseStoredConfigurationPlan {
   kind: "configure_acl_rule";
   operation: "add" | "remove";
@@ -587,6 +622,7 @@ export type StoredConfigurationPlan =
   | StoredStpPriorityPlan
   | StoredNatOutboundPlan
   | StoredNatServerPlan
+  | StoredNatStaticPlan
   | StoredAclRulePlan
   | StoredInterfaceTrafficFilterPlan
   | StoredDhcpPoolPlan

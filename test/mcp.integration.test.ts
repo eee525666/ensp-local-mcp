@@ -31,6 +31,7 @@ describe("stdio MCP protocol", () => {
         tools.tools.map((tool) => tool.name).sort(),
         [
           "apply_change",
+          "batch_plan_and_apply",
           "configure_endpoint_ipv4",
           "connect_sta_wlan",
           "control_server_service",
@@ -74,6 +75,24 @@ describe("stdio MCP protocol", () => {
           `${name} must expose autoOpenWindow with default true`,
         );
       }
+      const batchTool = tools.tools.find(
+        (candidate) => candidate.name === "batch_plan_and_apply",
+      );
+      const batchProperties = (
+        batchTool?.inputSchema as
+          | {
+              properties?: Record<
+                string,
+                { default?: unknown; minItems?: number; maxItems?: number }
+              >;
+            }
+          | undefined
+      )?.properties;
+      assert.equal(batchProperties?.dryRun?.default, false);
+      assert.equal(batchProperties?.saveAtEnd?.default, true);
+      assert.equal(batchProperties?.rollbackOnFailure?.default, true);
+      assert.equal(batchProperties?.changes?.minItems, 1);
+      assert.equal(batchProperties?.changes?.maxItems, 25);
       const serverInfo = await client.callTool({
         name: "get_server_info",
         arguments: {},
@@ -85,7 +104,7 @@ describe("stdio MCP protocol", () => {
       );
       assert.equal(
         (serverInfo.structuredContent as { tools: string[] }).tools.length,
-        21,
+        22,
       );
       assert.equal(
         (
@@ -380,6 +399,92 @@ describe("stdio MCP protocol", () => {
       assert.match(
         JSON.stringify(invalidAny),
         /INVALID_ARGUMENT|Unrecognized keys|expected null/,
+      );
+
+      for (const change of [
+        {
+          kind: "configure_nat_static",
+          operation: "add",
+          interfaceName: "GigabitEthernet0/0/1",
+          globalIp: "198.18.100.20",
+          insideIp: "198.18.89.20",
+        },
+        {
+          kind: "configure_nat_static",
+          operation: "remove",
+          interfaceName: "GigabitEthernet0/0/1.10",
+          globalIp: "198.18.100.16",
+          insideIp: "198.18.89.16",
+          netmask: "255.255.255.240",
+        },
+      ]) {
+        const result = await client.callTool({
+          name: "plan_change",
+          arguments: {
+            labId: "campus",
+            device: "core01",
+            change,
+          },
+        });
+        assert.equal(result.isError, true);
+        assert.equal(
+          (result.structuredContent as { error: { code: string } }).error.code,
+          "CONFIGURATION_NOT_SAFE",
+        );
+      }
+
+      const invalidNatStatic = await client.callTool({
+        name: "plan_change",
+        arguments: {
+          labId: "campus",
+          device: "core01",
+          change: {
+            kind: "configure_nat_static",
+            operation: "add",
+            interfaceName: "GigabitEthernet0/0/1",
+            globalIp: "198.18.100.20",
+            insideIp: "198.18.89.20",
+            netmask: "255.0.255.0",
+          },
+        },
+      });
+      assert.equal(invalidNatStatic.isError, true);
+      assert.match(
+        JSON.stringify(invalidNatStatic),
+        /INVALID_ARGUMENT|netmask|contiguous/i,
+      );
+
+      const batch = await client.callTool({
+        name: "batch_plan_and_apply",
+        arguments: {
+          labId: "campus",
+          deviceId: "core01",
+          changes: [
+            {
+              kind: "configure_acl_rule",
+              operation: "add",
+              target: {
+                aclNumber: 3000,
+                ruleId: 5,
+                action: "permit",
+                protocol: "ip",
+                source: { type: "any" },
+              },
+            },
+            {
+              kind: "configure_nat_static",
+              operation: "add",
+              interfaceName: "GigabitEthernet0/0/1",
+              globalIp: "198.18.100.20",
+              insideIp: "198.18.89.20",
+            },
+          ],
+        },
+      });
+      assert.equal(batch.isError, true);
+      assert.equal(
+        (batch.structuredContent as { error: { code: string } }).error.code,
+        "CONFIGURATION_NOT_SAFE",
       );
 
       for (const call of [

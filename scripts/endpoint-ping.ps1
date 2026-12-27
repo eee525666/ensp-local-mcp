@@ -10,6 +10,8 @@ try {
 }
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $OutputEncoding = [Console]::OutputEncoding
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
 
 $deviceTitle = [string]$env:ENSP_ENDPOINT_TITLE
 $targetIp = [string]$env:ENSP_ENDPOINT_TARGET_IP
@@ -56,6 +58,65 @@ function Get-CommonPrefixLength {
         }
     }
     return $limit
+}
+
+function Select-UiaConsoleTab {
+    param([IntPtr]$Window)
+    try {
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($Window)
+        if ($null -eq $root) {
+            return $false
+        }
+        $all = $root.FindAll(
+            [System.Windows.Automation.TreeScope]::Descendants,
+            [System.Windows.Automation.Condition]::TrueCondition
+        )
+        $patterns = @(
+            '(?i)^(?:Command(?:\s+Line)?|CLI)$',
+            '^(?:\u547d\u4ee4\u884c)$'
+        )
+        for ($index = 0; $index -lt $all.Count; $index += 1) {
+            $element = $all.Item($index)
+            if ($null -eq $element) {
+                continue
+            }
+            try {
+                $current = $element.Current
+                if ($current.IsOffscreen -or
+                    $current.ControlType -ne
+                        [System.Windows.Automation.ControlType]::TabItem) {
+                    continue
+                }
+                $name = ([string]$current.Name).Trim()
+                $matched = $false
+                foreach ($pattern in $patterns) {
+                    if ($name -match $pattern) {
+                        $matched = $true
+                        break
+                    }
+                }
+                if (-not $matched) {
+                    continue
+                }
+                $patternObject = $null
+                if (-not $element.TryGetCurrentPattern(
+                    [System.Windows.Automation.SelectionItemPattern]::Pattern,
+                    [ref]$patternObject
+                )) {
+                    continue
+                }
+                $selection = [System.Windows.Automation.SelectionItemPattern]$patternObject
+                $selection.Select()
+                Start-Sleep -Milliseconds 220
+                return $true
+            } catch {
+                continue
+            }
+        }
+    } catch {
+        return $false
+    }
+    return $false
 }
 
 try {
@@ -146,9 +207,6 @@ public static class EnspEndpointPingNative
 
     [DllImport("user32.dll")]
     public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
-
-    [DllImport("user32.dll")]
-    public static extern bool GetClientRect(IntPtr hWnd, out RECT rect);
 
     [DllImport("user32.dll")]
     public static extern int GetDlgCtrlID(IntPtr hWnd);
@@ -264,58 +322,6 @@ public static class EnspEndpointPingNative
         return children.ToArray();
     }
 
-    public static int GetTabCount(IntPtr tab)
-    {
-        return (int)SendMessage(tab, 0x1304, IntPtr.Zero, IntPtr.Zero).ToInt64();
-    }
-
-    private static void AddTabClickPoint(List<POINT> points, int x, int y)
-    {
-        foreach (POINT existing in points)
-        {
-            if (existing.X == x && existing.Y == y)
-            {
-                return;
-            }
-        }
-        POINT point = new POINT();
-        point.X = x;
-        point.Y = y;
-        points.Add(point);
-    }
-
-    public static POINT[] GetTabClickPoints(IntPtr tab, int tabCount)
-    {
-        RECT client;
-        if (!GetClientRect(tab, out client))
-        {
-            return new POINT[0];
-        }
-        int width = Math.Max(0, client.Right - client.Left);
-        int height = Math.Max(0, client.Bottom - client.Top);
-        if (width <= 0 || height <= 0)
-        {
-            return new POINT[0];
-        }
-
-        var points = new List<POINT>();
-        if (width > 184 && height > 12)
-        {
-            AddTabClickPoint(points, 184, 12);
-        }
-        if (tabCount > 0)
-        {
-            int y = Math.Min(12, height - 1);
-            for (int index = 0; index < tabCount; index += 1)
-            {
-                int x = (int)Math.Floor(((index + 0.5) * width) / tabCount);
-                x = Math.Max(0, Math.Min(width - 1, x));
-                AddTabClickPoint(points, x, y);
-            }
-        }
-        return points.ToArray();
-    }
-
     private static bool IsConsoleControlClass(string className)
     {
         return string.Equals(className, "RichEdit20A", StringComparison.OrdinalIgnoreCase) ||
@@ -383,14 +389,6 @@ public static class EnspEndpointPingNative
         return selected;
     }
 
-    public static void ClickTab(IntPtr tab, POINT point)
-    {
-        IntPtr position = (IntPtr)((point.Y << 16) | (point.X & 0xFFFF));
-        SetFocus(tab);
-        SendMessage(tab, 0x0201, (IntPtr)1, position);
-        SendMessage(tab, 0x0202, IntPtr.Zero, position);
-    }
-
     public static bool SendCommandText(IntPtr control, string command)
     {
         SetFocus(control);
@@ -446,31 +444,17 @@ public static class EnspEndpointPingNative
     [void][EnspEndpointPingNative]::SetForegroundWindow($window)
     Start-Sleep -Milliseconds 150
 
-    $children = [EnspEndpointPingNative]::GetChildren($window)
-    $tab = [IntPtr]::Zero
-    foreach ($child in $children) {
-        if ([EnspEndpointPingNative]::GetClassNameValue($child) -ieq 'SysTabControl32') {
-            $tab = $child
-            break
-        }
-    }
-
     $preferredControl = [EnspEndpointPingNative]::FindControlById($window, 1084)
     $control = [EnspEndpointPingNative]::FindVisibleConsoleControl($window, [ref]$controlId)
-    $tabCount = 0
     $preferredVisible =
         $preferredControl -ne [IntPtr]::Zero -and
         $control -ne [IntPtr]::Zero -and
         [EnspEndpointPingNative]::GetDlgCtrlID($control) -eq 1084
     if (($control -eq [IntPtr]::Zero -or
-        ($preferredControl -ne [IntPtr]::Zero -and -not $preferredVisible)) -and
-        $tab -ne [IntPtr]::Zero) {
-        $tabCount = [EnspEndpointPingNative]::GetTabCount($tab)
-        $tabPoints = [EnspEndpointPingNative]::GetTabClickPoints($tab, $tabCount)
-        foreach ($point in $tabPoints) {
-            [EnspEndpointPingNative]::ClickTab($tab, $point)
-            $tabSelected = $true
-            Start-Sleep -Milliseconds 350
+        ($preferredControl -ne [IntPtr]::Zero -and -not $preferredVisible))) {
+        $tabSelected = Select-UiaConsoleTab -Window $window
+        if ($tabSelected) {
+            Start-Sleep -Milliseconds 250
             $candidate = [EnspEndpointPingNative]::FindVisibleConsoleControl(
                 $window,
                 [ref]$controlId
@@ -479,22 +463,7 @@ public static class EnspEndpointPingNative
                 [EnspEndpointPingNative]::GetDlgCtrlID($candidate) -eq 1084) {
                 $control = $candidate
                 $preferredVisible = $true
-                break
             }
-        }
-    }
-    if ($preferredControl -ne [IntPtr]::Zero -and -not $preferredVisible) {
-        [void][EnspEndpointPingNative]::ShowWindow(
-            [EnspEndpointPingNative]::GetParent($preferredControl),
-            5
-        )
-        [void][EnspEndpointPingNative]::ShowWindow($preferredControl, 5)
-        Start-Sleep -Milliseconds 150
-        if ([EnspEndpointPingNative]::IsWindowVisible($preferredControl)) {
-            $control = $preferredControl
-            $controlId = 1084
-            $preferredVisible = $true
-            $tabSelected = $true
         }
     }
     if ($preferredControl -ne [IntPtr]::Zero -and -not $preferredVisible) {
@@ -517,7 +486,7 @@ public static class EnspEndpointPingNative
                 $(if ($visible) { 'visible' } else { 'hidden' })
             )
         }
-        $output = "No visible RichEdit command-line control was found. tabCount=$tabCount; controls=$($controlSummary -join ',')"
+        $output = "No visible RichEdit command-line control was found. uiaTabSelection=$tabSelected; controls=$($controlSummary -join ',')"
         Write-EndpointResult -Status 'console_unsupported' -Message $output
         exit 0
     }
