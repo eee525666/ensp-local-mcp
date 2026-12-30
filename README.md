@@ -1,3 +1,5 @@
+**English** | [简体中文](README_CN.md)
+
 # eNSP Local MCP
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
